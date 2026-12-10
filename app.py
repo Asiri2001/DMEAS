@@ -1,0 +1,438 @@
+"""Local DMEAS coursework prototype."""
+import argparse
+from contextlib import closing
+from getpass import getpass
+from http import HTTPStatus
+import json
+from pathlib import Path
+import re
+from socketserver import ThreadingMixIn
+import sqlite3
+from urllib.parse import urlsplit
+from wsgiref.simple_server import WSGIServer, make_server
+
+from accounts import (ACCOUNT_SCHEMA, account_credentials, authenticate, create_account, end_session,
+                      migrate_accounts, read_session_cookie, session_account, session_cookie, start_session)
+from operations import (ADMIN_ACTIONS, CATEGORIES, DISTRICTS, MAX_REPORT_BODY, OPERATION_SCHEMA,
+                        admin_action, admin_overview, lookup_choice, now, photos_from, positive_id,
+                        record_audit, required, team_catalog)
+
+ROOT = Path(__file__).resolve().parent
+SEVERITIES = ("Critical", "High", "Medium", "Low")
+NEXT = {
+    ("Pending verification", "verify"): "Verified",
+    ("Pending verification", "reject"): "Rejected",
+    ("Verified", "dispatch"): "Response dispatched",
+    ("Response dispatched", "control"): "Under control",
+    ("Under control", "close"): "Closed",
+}
+ACTIONS = {"verify": "safety", "reject": "reason", "dispatch": "team",
+           "control": "note", "close": "note"}
+FRONTEND = ROOT / "web" / "dist"
+ASSET = re.compile(r"/assets/[A-Za-z0-9_-]+\.(js|css|png)")
+ASSET_TYPES = {"js": "text/javascript", "css": "text/css", "png": "image/png"}
+AUTH_ROUTES = {"/api/register", "/api/login", "/api/logout"}
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS incidents (
+    id INTEGER PRIMARY KEY, title TEXT NOT NULL, category TEXT NOT NULL,
+    severity TEXT NOT NULL, location TEXT NOT NULL, description TEXT NOT NULL,
+    status TEXT NOT NULL, safety TEXT, team TEXT, created TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS history (
+    id INTEGER PRIMARY KEY, incident_id INTEGER NOT NULL REFERENCES incidents(id),
+    status TEXT NOT NULL, note TEXT NOT NULL, created TEXT NOT NULL
+);
+"""
+
+
+def reference(incident):
+    return f"DM-{incident['created'][:4]}-{incident['id']:04d}"
+
+
+def initialize(db):
+    db.executescript(OPERATION_SCHEMA + ACCOUNT_SCHEMA + SCHEMA)
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        migrate_accounts(db)
+        columns = {column[1] for column in db.execute("PRAGMA table_info(incidents)")}
+        for name, declaration in {
+            "owner_id": "INTEGER REFERENCES accounts(id)", "district": "TEXT", "affected_area": "TEXT",
+            "public_lat": "REAL", "public_lng": "REAL", "assigned_team_id": "INTEGER REFERENCES teams(id)",
+            "dispatch_instructions": "TEXT", "acknowledged_at": "TEXT",
+        }.items():
+            if name not in columns:
+                db.execute(f"ALTER TABLE incidents ADD COLUMN {name} {declaration}")
+        db.execute("CREATE INDEX IF NOT EXISTS incidents_by_owner ON incidents (owner_id)")
+        db.execute("CREATE INDEX IF NOT EXISTS incidents_by_team ON incidents (assigned_team_id)")
+
+
+def incident_scope(account):
+    role = account["role"]
+    if role == "officer" or (role == "admin" and account["incident_access"]):
+        return "1=1", ()
+    if role == "civilian":
+        return "owner_id=?", (account["id"],)
+    return "assigned_team_id=?", (account["team_id"] if role == "responder" else None,)
+
+
+def public_alerts(db):
+    alerts = []
+    for row in db.execute(
+        "SELECT id, category, severity, status, safety, created, affected_area, public_lat, public_lng FROM incidents "
+        "WHERE status IN ('Verified', 'Response dispatched', 'Under control') "
+        "AND safety IS NOT NULL ORDER BY id DESC"
+    ):
+        item = {key: row[key] for key in ("id", "category", "severity", "status", "safety", "affected_area",
+                                          "public_lat", "public_lng")}
+        item["reference"] = reference(row)
+        alerts.append(item)
+    return alerts
+
+
+def incident_list(db, account):
+    scope, params = incident_scope(account)
+    items = []
+    for row in db.execute(f"SELECT * FROM incidents WHERE {scope} ORDER BY id DESC", params):
+        item = dict(row)
+        del item["owner_id"]
+        item["reference"] = reference(item)
+        history_sql = "SELECT status, note, created FROM history WHERE incident_id=?"
+        if account["role"] == "civilian":
+            item.pop("dispatch_instructions")
+            item.pop("assigned_team_id")
+            item.pop("acknowledged_at")
+            history_sql += " AND status NOT IN ('Assignment acknowledged', 'Progress update')"
+        item["history"] = [dict(event) for event in db.execute(history_sql + " ORDER BY id", (item["id"],))]
+        item["evidence"] = [dict(photo) for photo in db.execute(
+            "SELECT id, name FROM evidence WHERE incident_id=? ORDER BY id", (item["id"],),
+        )]
+        items.append(item)
+    return items
+
+
+def record_history(db, incident, status, note, created=None):
+    db.execute("INSERT INTO history (incident_id,status,note,created) VALUES (?,?,?,?)",
+               (incident, status, note, created or now()))
+
+
+def position(data):
+    lat, lng = data.get("public_lat"), data.get("public_lng")
+    if lat in (None, "") and lng in (None, ""):
+        return None, None
+    try:
+        lat, lng = float(lat), float(lng)
+    except (TypeError, ValueError, OverflowError):
+        raise ValueError("Enter both public map coordinates.") from None
+    if not (5 <= lat <= 10 and 79 <= lng <= 83):
+        raise ValueError("Place the public map pin in the Sri Lanka region.")
+    return round(lat, 5), round(lng, 5)
+
+
+class Request:
+    def __init__(self, environ, start_response, database, public_origin):
+        self.environ = environ
+        self.start_response = start_response
+        self.database = database
+        self.public_origin = public_origin
+        self.path = environ["PATH_INFO"]
+
+    def send_data(self, status, data, mime="application/json", cookie=None):
+        payload = json.dumps(data).encode() if mime == "application/json" else data
+        headers = [
+            ("Content-Type", mime if mime.startswith("image/") else f"{mime}; charset=utf-8"),
+            ("X-Content-Type-Options", "nosniff"),
+            ("Content-Length", str(len(payload))),
+            ("Cache-Control", "no-store"),
+        ]
+        if cookie is not None:
+            headers.append(("Set-Cookie", cookie))
+        self.start_response(f"{status} {HTTPStatus(status).phrase}", headers)
+        self.body = payload
+
+    def handle(self):
+        host = self.environ.get("HTTP_HOST", "")
+        if self.public_origin:
+            allowed_host = host.lower() == urlsplit(self.public_origin).netloc
+        else:
+            allowed_host = re.fullmatch(r"(?:127\.0\.0\.1|localhost)(?::[0-9]+)?", host)
+        method = self.environ["REQUEST_METHOD"]
+        if not allowed_host:
+            self.send_data(403, {"error": "This host does not serve DMEAS."})
+        elif method in {"GET", "HEAD"}:
+            self.do_GET()
+        elif method == "POST":
+            self.do_POST()
+        else:
+            self.send_data(405, {"error": "Method not allowed."})
+        return [] if method == "HEAD" else [self.body]
+
+    def do_GET(self):
+        path = self.path
+        if path == "/":
+            try:
+                page = (FRONTEND / "index.html").read_bytes()
+            except FileNotFoundError:
+                self.send_data(503, b"Build the DMEAS frontend with npm ci and npm run build.", "text/plain")
+                return
+            self.send_data(200, page, "text/html")
+            return
+        asset = ASSET.fullmatch(path)
+        if asset:
+            try:
+                data = (FRONTEND / path.lstrip("/")).read_bytes()
+            except FileNotFoundError:
+                self.send_data(404, {"error": "Asset not found."})
+                return
+            self.send_data(200, data, ASSET_TYPES[asset[1]])
+            return
+        photo = re.fullmatch(r"/api/evidence/([0-9]{1,18})", path)
+        if path not in {"/api/incidents", "/api/session", "/api/alerts", "/api/teams", "/api/admin", "/api/options"} and not photo:
+            self.send_data(404, {"error": "Page not found."})
+            return
+        with closing(sqlite3.connect(self.database)) as db:
+            db.row_factory = sqlite3.Row
+            if path == "/api/alerts":
+                self.send_data(200, public_alerts(db))
+                return
+            if path == "/api/options":
+                self.send_data(200, {"districts": DISTRICTS})
+                return
+            account = session_account(db, read_session_cookie(self.environ.get("HTTP_COOKIE")))
+            if path == "/api/session":
+                self.send_data(200, {"account": account})
+            elif account is None:
+                self.send_data(401, {"error": "Sign in to view reports."})
+            elif path == "/api/admin":
+                if account["role"] == "admin":
+                    self.send_data(200, admin_overview(db))
+                else:
+                    self.send_data(403, {"error": "Administrator access is required."})
+            elif path == "/api/teams":
+                if account["role"] == "officer":
+                    self.send_data(200, team_catalog(db))
+                else:
+                    self.send_data(403, {"error": "Authority officer access is required."})
+            elif account["role"] == "admin" and not account["incident_access"]:
+                self.send_data(403, {"error": "Incident-view permission is required."})
+            elif photo:
+                scope, params = incident_scope(account)
+                row = db.execute(
+                    f"SELECT mime, content FROM evidence WHERE id=? AND incident_id IN "
+                    f"(SELECT id FROM incidents WHERE {scope})", (int(photo[1]), *params),
+                ).fetchone()
+                if row is None:
+                    self.send_data(404, {"error": "Photo not found."})
+                else:
+                    self.send_data(200, row["content"], row["mime"])
+            else:
+                self.send_data(200, incident_list(db, account))
+
+    def do_POST(self):
+        path = self.path
+        match = re.fullmatch(r"/api/incidents/([0-9]{1,18})/(verify|reject|dispatch|reassign|control|close|acknowledge|progress)", path)
+        admin = path.removeprefix("/api/admin/") if path.startswith("/api/admin/") else None
+        if path != "/api/incidents" and path not in AUTH_ROUTES and not match and admin not in ADMIN_ACTIONS:
+            self.send_data(404, {"error": "Action not found."})
+            return
+        content_type = self.environ.get("CONTENT_TYPE", "").partition(";")[0].strip().lower()
+        if content_type != "application/json":
+            self.send_data(415, {"error": "Expected JSON."})
+            return
+        origin = self.environ.get("HTTP_ORIGIN")
+        expected_origin = self.public_origin or f"http://{self.environ['HTTP_HOST']}"
+        if origin is not None and origin != expected_origin:
+            self.send_data(403, {"error": "Requests must come from this DMEAS site."})
+            return
+        try:
+            length = int(self.environ.get("CONTENT_LENGTH") or "0")
+            if not 0 < length <= (MAX_REPORT_BODY if path == "/api/incidents" else 8192):
+                raise ValueError("Invalid request size.")
+            data = json.loads(self.environ["wsgi.input"].read(length))
+            if not isinstance(data, dict):
+                raise ValueError("Expected a JSON object.")
+            with closing(sqlite3.connect(self.database)) as db, db:
+                db.execute("PRAGMA foreign_keys=ON")
+                db.row_factory = sqlite3.Row
+                token = read_session_cookie(self.environ.get("HTTP_COOKIE"))
+                if path in AUTH_ROUTES:
+                    status, result, cookie = self.account_action(db, path, data, token)
+                else:
+                    db.execute("BEGIN IMMEDIATE")
+                    account = session_account(db, token)
+                    if admin is not None:
+                        if account and account["role"] == "admin":
+                            status, result = admin_action(db, admin, data, account)
+                        else:
+                            status, result = (403 if account else 401), {"error": "Administrator access is required."}
+                    else:
+                        status, result = self.incident_action(db, match, data, account)
+                    cookie = None
+        except (ValueError, UnicodeError) as error:
+            self.send_data(400, {"error": str(error)})
+            return
+        self.send_data(status, result, cookie=cookie)
+
+    def account_action(self, db, path, data, token):
+        if path == "/api/logout":
+            end_session(db, token)
+            return 200, {"account": None}, session_cookie(secure=bool(self.public_origin))
+        if path == "/api/register":
+            email, password = account_credentials(data)
+            account = create_account(db, email, password, "civilian")
+            if account is None:
+                return 409, {"error": "This email already has an account."}, None
+        else:
+            account = authenticate(db, data)
+            if account is None:
+                return 401, {"error": "Email or password is incorrect."}, None
+        cookie = start_session(db, account["id"], token, secure=bool(self.public_origin))
+        return (201 if path == "/api/register" else 200), {"account": account}, cookie
+
+    def incident_action(self, db, match, data, account):
+        if account is None:
+            return 401, {"error": "Sign in to update reports."}
+        if match is not None:
+            action = match[2]
+            if action in {"acknowledge", "progress"}:
+                return self.responder_action(db, int(match[1]), action, data, account)
+            if account["role"] != "officer":
+                return 403, {"error": "Only authority officers can take this action."}
+            return self.update_incident(db, int(match[1]), action, data, account)
+        if account["role"] != "civilian":
+            return 403, {"error": "Use a civilian account to submit a report."}
+        return 201, self.create_incident(db, data, account["id"])
+
+    def create_incident(self, db, data, owner):
+        title = required(data, "title", 100)
+        category = required(data, "category")
+        severity = required(data, "severity")
+        location = required(data, "location")
+        description = required(data, "description", 1000)
+        if category not in CATEGORIES or severity not in SEVERITIES:
+            raise ValueError("Choose a valid category and severity.")
+        district = lookup_choice(data, "district", DISTRICTS) if data.get("district") else None
+        photos = photos_from(data)
+        status, created = "Pending verification", now()
+        incident = db.execute(
+            """INSERT INTO incidents (title, category, severity, location, description, status, created, owner_id, district)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (title, category, severity, location, description, status, created, owner, district),
+        ).lastrowid
+        db.executemany("INSERT INTO evidence (incident_id,name,mime,content) VALUES (?,?,?,?)",
+                       ((incident, *photo) for photo in photos))
+        record_history(db, incident, status, "Report received.", created)
+        return {"id": incident, "reference": reference({"id": incident, "created": created})}
+
+    def update_incident(self, db, incident, action, data, account):
+        row = db.execute("SELECT status, district, created FROM incidents WHERE id=?", (incident,)).fetchone()
+        if row is None:
+            return 404, {"error": "Incident not found."}
+        status = NEXT.get((row["status"], action))
+        if action == "reassign" and row["status"] in {"Response dispatched", "Under control"}:
+            status = row["status"]
+        if status is None:
+            return 409, {"error": "This action is unavailable at the current stage."}
+        history_status = status
+        if action == "verify":
+            note = required(data, "safety", 1000)
+            area = required(data, "affected_area", 200) if "affected_area" in data else row["district"]
+            latitude, longitude = position(data)
+            if latitude is not None and not area:
+                raise ValueError("Enter the affected area before publishing a map pin.")
+            db.execute("UPDATE incidents SET safety=?, affected_area=?, public_lat=?, public_lng=? WHERE id=?",
+                       (note, area, latitude, longitude, incident))
+            db.execute("INSERT INTO notification_events (incident_id,event,created) VALUES (?,?,?)",
+                       (incident, "Published in-app alert", now()))
+        elif action in {"dispatch", "reassign"}:
+            team_id = positive_id(data, "team_id") if "team_id" in data or action == "reassign" else None
+            if team_id is not None:
+                team = db.execute("SELECT name FROM teams WHERE id=?", (team_id,)).fetchone()
+                if team is None:
+                    raise ValueError("Select an existing response team.")
+            team_name = team["name"] if team_id is not None else required(data, "team", 1000)
+            instructions = required(data, "instructions", 1000) if team_id is not None else None
+            db.execute("UPDATE incidents SET team=?, assigned_team_id=?, dispatch_instructions=?, "
+                       "acknowledged_at=NULL WHERE id=?", (team_name, team_id, instructions, incident))
+            note = team_name
+            if action == "reassign":
+                history_status = "Response reassigned"
+        else:
+            note = required(data, ACTIONS[action], 1000)
+        db.execute("UPDATE incidents SET status=? WHERE id=?", (status, incident))
+        record_history(db, incident, history_status, note)
+        record_audit(db, account, history_status, reference({"id": incident, "created": row["created"]}))
+        return 200, {"id": incident, "status": status}
+
+    def responder_action(self, db, incident, action, data, account):
+        if account["role"] != "responder":
+            return 403, {"error": "Only assigned responders can take this action."}
+        row = db.execute("SELECT status, acknowledged_at, created FROM incidents WHERE id=? AND assigned_team_id=?",
+                         (incident, account["team_id"])).fetchone()
+        if row is None:
+            return 404, {"error": "Assignment not found."}
+        if row["status"] not in {"Response dispatched", "Under control"}:
+            return 409, {"error": "The assignment is no longer active."}
+        if action == "acknowledge":
+            if row["acknowledged_at"] is None:
+                db.execute("UPDATE incidents SET acknowledged_at=? WHERE id=?", (now(), incident))
+                record_history(db, incident, "Assignment acknowledged", "Response team acknowledged the assignment.")
+                record_audit(db, account, "Assignment acknowledged", reference({"id": incident, "created": row["created"]}))
+            return 200, {"message": "Assignment acknowledged."}
+        if row["acknowledged_at"] is None:
+            return 409, {"error": "Acknowledge the assignment before logging progress."}
+        record_history(db, incident, "Progress update", required(data, "note", 1000))
+        record_audit(db, account, "Response progress logged", reference({"id": incident, "created": row["created"]}))
+        return 200, {"message": "Progress update recorded."}
+
+
+def create_application(database, public_origin=None):
+    if public_origin and not re.fullmatch(r"https://[a-z0-9][a-z0-9.-]+", public_origin):
+        raise ValueError("Use a public HTTPS origin without a path or trailing slash.")
+    with closing(sqlite3.connect(database)) as db:
+        initialize(db)
+
+    def application(environ, start_response):
+        return Request(environ, start_response, database, public_origin).handle()
+
+    return application
+
+
+class LocalServer(ThreadingMixIn, WSGIServer):
+    daemon_threads = True
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--port", type=int, default=3000)
+    parser.add_argument("--db", type=Path, default=ROOT / "dmeas.sqlite3")
+    roles = parser.add_mutually_exclusive_group()
+    roles.add_argument("--create-officer", metavar="EMAIL", help="create an authority officer account and exit")
+    roles.add_argument("--create-admin", metavar="EMAIL", help="create an administrator account and exit")
+    parser.add_argument("--incident-access", action="store_true", help="allow the new administrator to view incidents")
+    args = parser.parse_args()
+    if args.incident_access and not args.create_admin:
+        parser.error("--incident-access requires --create-admin.")
+    application = create_application(args.db)
+    with closing(sqlite3.connect(args.db)) as db:
+        if args.create_officer or args.create_admin:
+            role = "admin" if args.create_admin else "officer"
+            label = "Administrator" if args.create_admin else "Authority officer"
+            password = getpass(f"{label} password: ")
+            if password != getpass("Confirm password: "):
+                parser.error("Passwords do not match.")
+            try:
+                email, password = account_credentials({"email": args.create_admin or args.create_officer, "password": password})
+            except (ValueError, UnicodeError) as error:
+                parser.error(str(error))
+            with db:
+                if create_account(db, email, password, role, args.incident_access) is None:
+                    parser.error("This email already has an account.")
+            print(f"{label} account created for {email}.")
+            return
+    with make_server("127.0.0.1", args.port, application, server_class=LocalServer) as server:
+        print(f"DMEAS prototype running at http://127.0.0.1:{args.port}", flush=True)
+        server.serve_forever()
+
+
+if __name__ == "__main__":
+    main()

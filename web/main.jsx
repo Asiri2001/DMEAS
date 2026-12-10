@@ -1,0 +1,300 @@
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { createRoot } from 'react-dom/client';
+import {
+  applyIncidentAction, fetchAdministration, fetchAlerts, fetchIncidents, fetchOptions, fetchSession,
+  fetchTeams, register, signIn, signOut, submitIncident,
+} from './incident.js';
+import { AlertDetail, Alerts, Assignments, Dashboard, Heading, IncidentDetail, IncidentQueue, LiveMap, ReportForm, Reports } from './incident-views.jsx';
+import { Administration, roleLabels } from './admin.jsx';
+import './styles.css';
+
+const links = {
+  guest: [['alerts', 'Public alerts'], ['sign-in', 'Sign in'], ['register', 'Create account']],
+  civilian: [['home', 'Dashboard'], ['report', 'Report a disaster'], ['map', 'Live map'], ['alerts', 'Public alerts'], ['reports', 'Track my reports']],
+  officer: [['home', 'Needs verification'], ['queue', 'Incident queue'], ['map', 'Live map'], ['alerts', 'Public alerts'], ['reports', 'Incident tracking']],
+  responder: [['home', 'My team’s assignments'], ['map', 'Live map'], ['alerts', 'Public alerts']],
+  admin: [['home', 'Administration'], ['alerts', 'Public alerts']],
+};
+
+function getRoute() {
+  return window.location.hash.slice(1) || 'home';
+}
+
+function watchRoute(callback) {
+  window.addEventListener('hashchange', callback);
+  return () => window.removeEventListener('hashchange', callback);
+}
+
+function AccountForm({ registering, onSubmit }) {
+  const [pending, setPending] = useState(false);
+  const heading = registering ? 'Create a civilian account' : 'Sign in to DMEAS';
+  const action = registering ? 'Create account' : 'Sign in';
+
+  async function submit(event) {
+    event.preventDefault();
+    const fields = Object.fromEntries(new FormData(event.currentTarget));
+    setPending(true);
+    try {
+      await onSubmit(fields, registering);
+    } finally {
+      setPending(false);
+    }
+  }
+
+  return (
+    <section className="panel account-panel">
+      <h1>{heading}</h1>
+      <p className="sub">{registering ? 'Create an account to submit and track disaster reports.' : 'Open your DMEAS workspace.'}</p>
+      <form onSubmit={submit}>
+        <label>Email<input name="email" type="email" autoComplete="username" maxLength={254} required /></label>
+        <label>
+          Password
+          <input name="password" type="password" autoComplete={registering ? 'new-password' : 'current-password'}
+            minLength={registering ? 12 : undefined} maxLength={128} required />
+        </label>
+        {registering && <p className="muted">Use at least 12 characters.</p>}
+        <button disabled={pending}>{action}</button>
+      </form>
+      <p>{registering ? <a href="#sign-in">Sign in to an existing account</a> : <a href="#register">Create a civilian account</a>}</p>
+    </section>
+  );
+}
+
+function App() {
+  const route = useSyncExternalStore(watchRoute, getRoute);
+  const [account, setAccount] = useState(undefined);
+  const [feedback, setFeedback] = useState('');
+  const [sessionError, setSessionError] = useState('');
+  const [loadError, setLoadError] = useState('');
+  const [incidents, setIncidents] = useState(null);
+  const [alerts, setAlerts] = useState(null);
+  const [districts, setDistricts] = useState(null);
+  const [catalog, setCatalog] = useState(null);
+  const [administration, setAdministration] = useState(null);
+  const [signingOut, setSigningOut] = useState(false);
+  const activeRequest = useRef(null);
+  const currentAccount = useRef(undefined);
+  const role = account?.role ?? 'guest';
+  const officer = role === 'officer';
+  const reporting = route === 'report' && role === 'civilian';
+  const viewingIncident = route.startsWith('incident/');
+  const viewingAlert = route.startsWith('alert/');
+  const publicPage = route === 'alerts' || route === 'map' || viewingAlert || (route === 'home' && role === 'guest');
+  const accountPage = route === 'sign-in' || route === 'register' || (!account && route !== 'home' && !publicPage);
+  const adminPage = role === 'admin' && (route === 'home' || route.startsWith('admin/'));
+  const needsIncidentAccess = role === 'admin' && !adminPage && !publicPage && !accountPage && !account.incident_access;
+  const canReadIncidents = account && !publicPage && !accountPage && !reporting && !adminPage && !needsIncidentAccess;
+  const currentPage = viewingIncident ? ({ officer: 'queue', civilian: 'reports', responder: 'home', admin: 'operations' }[role])
+    : adminPage ? 'home' : publicPage && route !== 'map' ? 'alerts' : route;
+  const navigation = role === 'admin' && account.incident_access ? [...links.admin, ['operations', 'Operations overview']] : links[role];
+
+  const changeAccount = useCallback(next => {
+    activeRequest.current?.abort();
+    currentAccount.current = next;
+    setIncidents(null);
+    setCatalog(null);
+    setAdministration(null);
+    setLoadError('');
+    setAccount(next);
+  }, []);
+
+  const loadSession = useCallback(async signal => {
+    setSessionError('');
+    try {
+      const result = await fetchSession(signal);
+      if (!signal?.aborted) changeAccount(result.account);
+    } catch (error) {
+      if (!signal?.aborted) setSessionError(error.message);
+    }
+  }, [changeAccount]);
+
+  useEffect(() => {
+    const request = new AbortController();
+    loadSession(request.signal);
+    return () => request.abort();
+  }, [loadSession]);
+
+  const refresh = useCallback(async () => {
+    activeRequest.current?.abort();
+    const request = new AbortController();
+    activeRequest.current = request;
+    setLoadError('');
+    try {
+      const [reports, publicAlerts, options, teams, admin] = await Promise.all([
+        canReadIncidents ? fetchIncidents(request.signal) : null,
+        publicPage || (role === 'civilian' && route === 'home') ? fetchAlerts(request.signal) : null,
+        reporting ? fetchOptions(request.signal) : null,
+        officer && viewingIncident ? fetchTeams(request.signal) : null,
+        adminPage ? fetchAdministration(request.signal) : null,
+      ]);
+      if (request.signal.aborted) return;
+      if (reports) setIncidents(reports);
+      if (publicAlerts) setAlerts(previous => JSON.stringify(previous) === JSON.stringify(publicAlerts) ? previous : publicAlerts);
+      if (options) setDistricts(options.districts);
+      if (teams) setCatalog(teams);
+      if (admin) setAdministration(admin);
+    } catch (error) {
+      if (request.signal.aborted) return;
+      if (error.status === 401) {
+        changeAccount(null);
+        setFeedback('Your session ended. Sign in again.');
+      } else {
+        setLoadError(error.message);
+      }
+    }
+  }, [adminPage, canReadIncidents, changeAccount, officer, publicPage, reporting, role, route, viewingIncident]);
+
+  useEffect(() => {
+    if (account !== undefined && !accountPage) refresh();
+    return () => activeRequest.current?.abort();
+  }, [account, accountPage, refresh, reporting]);
+
+  useEffect(() => {
+    if (account === undefined || !publicPage) return undefined;
+    const timer = window.setInterval(() => {
+      if (!document.hidden) refresh();
+    }, 30000);
+    return () => window.clearInterval(timer);
+  }, [account, publicPage, refresh]);
+
+  async function enterAccount(data, registering) {
+    setFeedback('');
+    try {
+      const result = await (registering ? register(data) : signIn(data));
+      changeAccount(result.account);
+      window.location.hash = 'home';
+    } catch (error) {
+      setFeedback(error.message);
+    }
+  }
+
+  async function leaveAccount() {
+    setFeedback('');
+    setSigningOut(true);
+    try {
+      await signOut();
+      changeAccount(null);
+      window.location.hash = 'alerts';
+    } catch (error) {
+      setFeedback(error.message);
+    } finally {
+      setSigningOut(false);
+    }
+  }
+
+  async function report(data) {
+    setFeedback('');
+    const stillReporting = () => getRoute() === 'report' && currentAccount.current === account;
+    try {
+      const result = await submitIncident(data);
+      if (stillReporting()) {
+        setIncidents(null);
+        setFeedback(`Report ${result.reference} received. Awaiting verification.`);
+        window.location.hash = `incident/${result.id}`;
+      }
+    } catch (error) {
+      if (stillReporting()) {
+        if (error.status === 401) changeAccount(null);
+        setFeedback(error.message);
+      }
+    }
+  }
+
+  async function updateIncident(id, action, data) {
+    setFeedback('');
+    const stillReviewing = () => getRoute() === `incident/${id}` && currentAccount.current === account;
+    try {
+      const result = await applyIncidentAction(id, action, data);
+      if (stillReviewing()) {
+        setFeedback(result.message || `Incident updated. ${result.status}.`);
+        await refresh();
+      }
+      return true;
+    } catch (error) {
+      if (stillReviewing()) {
+        if (error.status === 401) changeAccount(null);
+        setFeedback(error.message);
+      }
+      return false;
+    }
+  }
+
+  function content() {
+    if (sessionError) return (
+      <div className="panel load-error">
+        <p role="alert">Could not check your session. {sessionError}</p>
+        <button className="secondary" onClick={() => loadSession()}>Try again</button>
+      </div>
+    );
+    if (account === undefined) return <p role="status">Loading DMEAS…</p>;
+    if (accountPage) {
+      if (account) return <p>You’re signed in. <a href="#home">Go to your dashboard</a></p>;
+      return <AccountForm key={route} registering={route === 'register'} onSubmit={enterAccount} />;
+    }
+    if (reporting) return districts ? <ReportForm onReport={report} districts={districts} /> : loading('report options');
+    if (publicPage) {
+      if (!alerts) return loading('alerts');
+      if (viewingAlert) return <AlertDetail alert={alerts.find(item => String(item.id) === route.split('/')[1])} />;
+      if (route === 'map') return <LiveMap alerts={alerts} />;
+      return <Alerts alerts={alerts} />;
+    }
+    if (adminPage) return administration ? <Administration section={route.split('/')[1]} data={administration}
+      account={account} onRefresh={refresh} onFeedback={setFeedback} /> : loading('administration');
+    if (needsIncidentAccess) return <Heading title="Incident access required" subtitle="This administrator account does not have permission to view incident reports." />;
+    if (!incidents || (role === 'civilian' && route === 'home' && !alerts)) {
+      return loading('incidents');
+    }
+    if (viewingIncident) {
+      const id = route.split('/')[1];
+      if (officer && !catalog) return loading('response teams');
+      return <IncidentDetail incident={incidents.find(item => String(item.id) === id)} role={role} catalog={catalog} onAction={updateIncident} />;
+    }
+    if (route === 'queue' && officer) return <IncidentQueue incidents={incidents} />;
+    if (route === 'reports' && (role === 'civilian' || officer)) return <Reports incidents={incidents} officer={officer} />;
+    if (role === 'responder') return <Assignments incidents={incidents} />;
+    return <Dashboard incidents={incidents} alerts={alerts ?? []} role={role} />;
+  }
+
+  function loading(name) { return loadError ? null : <p role="status">Loading {name}…</p>; }
+
+  function clearLinkFeedback(event) {
+    if (event.target.closest('a[href^="#"]')) setFeedback('');
+  }
+
+  return (
+    <>
+      <aside onClick={clearLinkFeedback}>
+        <a className="brand" href="#home">
+          <span aria-hidden="true">D</span><strong>DMEAS<small>Sri Lanka Emergency Alerts</small></strong>
+        </a>
+        <nav aria-label="Main navigation">
+          {navigation.map(([key, label]) => (
+            <a key={key} href={`#${key}`} aria-current={key === currentPage ? 'page' : undefined}>{label}</a>
+          ))}
+        </nav>
+      </aside>
+      <div className="workspace">
+        <header className="topbar">
+          <span className="badge">Coursework demo</span>
+          {account && <div className="account-controls">
+            <span className="account-avatar" aria-hidden="true">{account.email.slice(0, 2).toUpperCase()}</span>
+            <span title={account.email}>{roleLabels[role]}</span>
+            <button className="secondary" onClick={leaveAccount} disabled={signingOut}>Sign out</button>
+          </div>}
+        </header>
+        <div id="feedback" role="status" aria-live="polite">{feedback}</div>
+        <main id="view" onClick={clearLinkFeedback}>
+          {!accountPage && loadError && (
+            <div className="panel load-error">
+              <p role="alert">Could not load this workspace. {loadError}</p>
+              <button className="secondary" onClick={refresh}>Try again</button>
+            </div>
+          )}
+          {content()}
+        </main>
+      </div>
+    </>
+  );
+}
+
+createRoot(document.getElementById('root')).render(<App />);

@@ -1,0 +1,576 @@
+import { useMemo, useState } from 'react';
+import { actions, activeAlerts, categories, severities, verificationPending } from './incident.js';
+import { IncidentMap } from './incident-map.jsx';
+
+const dateFormatter = new Intl.DateTimeFormat('en-LK', {
+  dateStyle: 'medium',
+  timeStyle: 'short',
+  timeZone: 'Asia/Colombo',
+});
+
+export function Heading({ title, subtitle, children }) {
+  return (
+    <div className="heading">
+      <div><h1>{title}</h1><p className="sub">{subtitle}</p></div>
+      {children}
+    </div>
+  );
+}
+
+function Badge({ children, kind }) {
+  return <span className={kind ? `badge ${kind}` : 'badge'}>{children}</span>;
+}
+
+function SeverityBadge({ severity }) {
+  return <Badge kind={severity.toLowerCase()}>{severity}</Badge>;
+}
+
+export function IncidentTime({ value }) {
+  return <time dateTime={value}>{dateFormatter.format(new Date(value))}</time>;
+}
+
+function ReportLink() {
+  return <a className="button" href="#report">Report a disaster</a>;
+}
+
+function photoData(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.addEventListener('load', () => resolve({ name: file.name, content: String(reader.result).split(',')[1] }));
+    reader.addEventListener('error', () => reject(new Error('A photo could not be read.')));
+    reader.readAsDataURL(file);
+  });
+}
+
+export function ReportForm({ onReport, districts }) {
+  const [pending, setPending] = useState(false);
+  const [location, setLocation] = useState('');
+  const [gpsStatus, setGpsStatus] = useState('You can enter the location manually.');
+  const [photoError, setPhotoError] = useState('');
+  const [descriptionLength, setDescriptionLength] = useState(0);
+
+  function locate() {
+    if (!navigator.geolocation) {
+      setGpsStatus('Location is unavailable. Enter a district and landmark.');
+      return;
+    }
+    setGpsStatus('Finding your location…');
+    navigator.geolocation.getCurrentPosition(({ coords }) => {
+      setLocation(`${coords.latitude.toFixed(5)}, ${coords.longitude.toFixed(5)}`);
+      setGpsStatus('Coordinates added. You can include a landmark.');
+    }, () => {
+      setGpsStatus('Location could not be found. Enter a district and landmark.');
+    }, { timeout: 8000 });
+  }
+
+  async function submit(event) {
+    event.preventDefault();
+    if (pending) return;
+    const fields = new FormData(event.currentTarget);
+    const photos = fields.getAll('photos').filter(file => file.name);
+    fields.delete('photos');
+    setPhotoError('');
+    if (photos.length > 2 || photos.some(file => file.size > 2 * 1024 * 1024 || !file.size)) {
+      setPhotoError('Choose up to two photos of 2 MB each.');
+      return;
+    }
+    setPending(true);
+    try {
+      await onReport({ ...Object.fromEntries(fields), photos: await Promise.all(photos.map(photoData)) });
+    } catch (error) {
+      setPhotoError(error.message);
+    } finally {
+      setPending(false);
+    }
+  }
+
+  return (
+    <div className="report-page">
+      <Heading title="Report a disaster" subtitle="Describe the hazard and where it is happening." />
+      <form onSubmit={submit}>
+        <div className="section-stack">
+          <section className="panel">
+            <h2>1. What is happening?</h2>
+            <label>
+              Disaster category
+              <select name="category" defaultValue="" required>
+                <option value="">Select an option</option>
+                {categories.map(category => <option key={category}>{category}</option>)}
+              </select>
+            </label>
+            <fieldset className="severity-options">
+              <legend>Initial severity</legend>
+              <div>{severities.map(severity => (
+                <label key={severity}>
+                  <input type="radio" name="severity" value={severity} required />
+                  <SeverityBadge severity={severity} />
+                </label>
+              ))}</div>
+            </fieldset>
+            <label>Headline<input name="title" maxLength={100} required /></label>
+            <label>Description<textarea name="description" maxLength={1000} onChange={event => setDescriptionLength(event.target.value.length)} required /></label>
+            <p className="muted">{descriptionLength}/1000 · Include any immediate risks or blocked access.</p>
+          </section>
+          <section className="panel">
+            <h2>2. Where is it?</h2>
+            <label>District<select name="district" defaultValue="" required>
+              <option value="">Select a district</option>{districts.map(district => <option key={district}>{district}</option>)}
+            </select></label>
+            <label>
+              Nearest landmark or coordinates
+              <input name="location" maxLength={160} placeholder="Example: Ratnapura, Muwagama junction"
+                value={location} onChange={event => setLocation(event.target.value)} required />
+            </label>
+            <button type="button" className="secondary" onClick={locate}>Use current location</button>
+            <p className="muted" role="status">{gpsStatus}</p>
+          </section>
+          <section className="panel">
+            <h2>3. Photos</h2>
+            <label>Attach photos<input name="photos" type="file" accept="image/jpeg,image/png,image/webp" multiple /></label>
+            <p className="muted">Optional. Up to two JPEG, PNG, or WebP photos of 2 MB each.</p>
+            {photoError && <p className="error-text" role="alert">{photoError}</p>}
+          </section>
+        </div>
+        <div className="form-footer"><button disabled={pending}>Submit report</button></div>
+      </form>
+    </div>
+  );
+}
+
+function IncidentMetrics({ incidents, queue = false }) {
+  const active = activeAlerts(incidents);
+  return (
+    <div className="metrics">
+      <div className="metric">{queue ? 'Needs verification' : 'Pending verification'}
+        <strong>{incidents.filter(verificationPending).length}</strong>
+      </div>
+      <div className="metric">{queue ? 'Verified and active' : 'Active incidents'}<strong>{active.length}</strong></div>
+      {queue
+        ? <div className="metric">Awaiting dispatch<strong>{active.filter(item => item.status === 'Verified').length}</strong></div>
+        : <div className="metric">Critical incidents<strong>{active.filter(item => item.severity === 'Critical').length}</strong></div>}
+    </div>
+  );
+}
+
+function WaitingTime({ value }) {
+  const age = Math.max(0, Math.floor((Date.now() - Date.parse(value)) / 60000));
+  if (age < 1) return 'Less than a minute';
+  if (age < 60) return `${age} min waiting`;
+  if (age < 1440) return `${Math.floor(age / 60)} h waiting`;
+  return `${Math.floor(age / 1440)} d waiting`;
+}
+
+function QueueRows({ incidents, review = false, empty = 'No reports to show.' }) {
+  if (!incidents.length) return <p className="empty-state">{empty}</p>;
+  return <div className="queue-list">{incidents.map(incident => (
+    <article className={`queue-row${incident.severity === 'Critical' ? ' priority-row' : ''}`} key={incident.id}>
+      <div>
+        <div className="record-top"><SeverityBadge severity={incident.severity} /><Badge>{incident.status}</Badge><small>{incident.reference}</small></div>
+        <h3>{incident.title}</h3>
+        <p className="muted">{incident.category} · {incident.district || incident.location} · {verificationPending(incident) ? <WaitingTime value={incident.created} /> : <IncidentTime value={incident.created} />}</p>
+      </div>
+      <a className={`button${review && verificationPending(incident) ? '' : ' secondary'}`} href={`#incident/${incident.id}`}>
+        {review && verificationPending(incident) ? 'Review report' : 'View incident'}<span className="sr-only"> {incident.reference}</span>
+      </a>
+    </article>
+  ))}</div>;
+}
+
+export function IncidentQueue({ incidents }) {
+  const [query, setQuery] = useState('');
+  const [severity, setSeverity] = useState('');
+  const [status, setStatus] = useState('');
+  const sorted = useMemo(() => [...incidents].sort((first, second) =>
+    Number(verificationPending(second)) - Number(verificationPending(first)) ||
+    severities.indexOf(first.severity) - severities.indexOf(second.severity) ||
+    first.created.localeCompare(second.created)), [incidents]);
+  const search = query.trim().toLowerCase();
+  const matches = sorted.filter(incident => (
+    (!severity || incident.severity === severity) &&
+    (!status || incident.status === status) &&
+    [incident.reference, incident.title, incident.location, incident.district].some(value => value?.toLowerCase().includes(search))
+  ));
+
+  return (
+    <>
+      <Heading title="Incident queue" subtitle="Review incoming reports and monitor active incidents." />
+      <IncidentMetrics incidents={incidents} queue />
+      <form className="panel filters" role="search" aria-label="Filter incidents" onSubmit={event => event.preventDefault()}>
+        <label>Search<input name="query" type="search" placeholder="Reference, title or location"
+          value={query} onChange={event => setQuery(event.target.value)} /></label>
+        <label>Severity
+          <select name="severity" value={severity} onChange={event => setSeverity(event.target.value)}>
+            <option value="">All severities</option>
+            {severities.map(value => <option key={value}>{value}</option>)}
+          </select>
+        </label>
+        <label>Status
+          <select name="status" value={status} onChange={event => setStatus(event.target.value)}>
+            <option value="">All statuses</option>
+            {[...Object.keys(actions), 'Rejected', 'Closed'].map(value => <option key={value}>{value}</option>)}
+          </select>
+        </label>
+      </form>
+      <section className="panel table-panel">
+        <h2>Reports in the queue</h2>
+        <span className="sr-only" role="status">{matches.length} {matches.length === 1 ? 'report' : 'reports'} found.</span>
+        <QueueRows incidents={matches} review empty="No reports match these filters." />
+      </section>
+    </>
+  );
+}
+
+function VerificationForm({ incident, pending, submit }) {
+  const [preview, setPreview] = useState(null);
+  function prepare(event) {
+    event.preventDefault();
+    setPreview(Object.fromEntries(new FormData(event.currentTarget)));
+  }
+  return (
+    <div className="verification-form">
+      <form onSubmit={prepare} onInput={() => setPreview(null)}>
+        <label>Confirmed affected area<input name="affected_area" defaultValue={incident.district ?? ''} maxLength={200} required /></label>
+        <label>Public safety instructions<textarea name="safety" maxLength={1000} required /></label>
+        <fieldset className="coordinate-fields"><legend>Approved public map pin (optional)</legend>
+          <label>Latitude<input name="public_lat" type="number" min="5" max="10" step="any" /></label>
+          <label>Longitude<input name="public_lng" type="number" min="79" max="83" step="any" /></label>
+        </fieldset>
+        <button type="submit" className="secondary" disabled={pending}>Preview alert</button>
+      </form>
+      {preview && <div className="alert-preview">
+        <h3>Public alert preview</h3>
+        <p><SeverityBadge severity={incident.severity} /> <strong>{incident.category} alert</strong></p>
+        <p>{preview.affected_area}</p><p>{preview.safety}</p>
+        {(preview.public_lat || preview.public_lng) && <p className="muted">Public map pin · {preview.public_lat}, {preview.public_lng}</p>}
+        <button disabled={pending} onClick={() => submit('verify', preview)}>Verify and publish alert</button>
+      </div>}
+    </div>
+  );
+}
+
+function DispatchForm({ incident, catalog, pending, reassign, submit }) {
+  const { teams, rules } = catalog;
+  const suggested = rules.find(rule => rule.district === incident.district && rule.category === incident.category);
+  function dispatch(event) {
+    event.preventDefault();
+    const data = Object.fromEntries(new FormData(event.currentTarget));
+    if (data.team_id) data.team_id = Number(data.team_id);
+    return submit(reassign ? 'reassign' : 'dispatch', data);
+  }
+  if (reassign && !teams.length) return null;
+  return (
+    <form onSubmit={dispatch}>
+      {teams.length ? (
+        <>
+          <label>Response team<select name="team_id" defaultValue={reassign ? '' : suggested?.team_id ?? ''} required>
+            <option value="">Select a team</option>
+            {teams.map(team => <option key={team.id} value={team.id}>{team.agency} · {team.name}</option>)}
+          </select></label>
+          {suggested && !reassign && <p className="muted">The routing rule suggests {teams.find(team => team.id === suggested.team_id)?.name}.</p>}
+          <label>Dispatch instructions<textarea name="instructions" maxLength={1000} required /></label>
+        </>
+      ) : <label>Response team<input name="team" maxLength={160} required /></label>}
+      <button disabled={pending}>{reassign ? 'Reassign team' : 'Dispatch team'}</button>
+    </form>
+  );
+}
+
+function DecisionForms({ incident, catalog, onAction }) {
+  const [pending, setPending] = useState(false);
+  const controls = actions[incident.status] ?? [];
+  if (!controls.length) return null;
+
+  async function submit(action, data) {
+    if (pending) return;
+    setPending(true);
+    try {
+      await onAction(incident.id, action, data);
+    } finally {
+      setPending(false);
+    }
+  }
+
+  return (
+    <section className="panel">
+      <h2>{verificationPending(incident) ? 'Verification decision' : 'Response update'}</h2>
+      <div className="decision-forms">{controls.map(action => {
+        if (action.name === 'verify') return <VerificationForm key={action.name} incident={incident} pending={pending} submit={submit} />;
+        if (action.name === 'dispatch') return <DispatchForm key={action.name} incident={incident} catalog={catalog} pending={pending} submit={submit} />;
+        return (
+          <form key={action.name} onSubmit={event => {
+            event.preventDefault();
+            submit(action.name, Object.fromEntries(new FormData(event.currentTarget)));
+          }}>
+            <label>{action.label}<textarea name={action.field} maxLength={1000} required /></label>
+            <button className={action.name === 'reject' ? 'secondary' : undefined} disabled={pending}>{action.button}</button>
+          </form>
+        );
+      })}
+      {['Response dispatched', 'Under control'].includes(incident.status) &&
+        <DispatchForm key={incident.assigned_team_id} incident={incident} catalog={catalog} pending={pending} submit={submit} reassign />}
+      </div>
+    </section>
+  );
+}
+
+const stages = [
+  ['Pending verification', 'Reported'], ['Verified', 'Verified'], ['Response dispatched', 'Dispatched'],
+  ['Under control', 'Under control'], ['Closed', 'Closed'],
+];
+
+function ProgressSteps({ incident }) {
+  if (incident.status === 'Rejected') return <p className="panel rejected-status"><Badge kind="critical">Rejected</Badge> The report was rejected during verification.</p>;
+  return <ol className="panel progress-steps" aria-label="Report progress">{stages.map(([status, label], index) => {
+    const entry = incident.history.find(event => event.status === status);
+    const current = incident.status === status;
+    return <li key={status} className={entry ? 'reached' : undefined} aria-current={current ? 'step' : undefined}>
+      <span className="step-marker" aria-hidden="true">{entry && !current ? '✓' : index + 1}</span><strong>{label}</strong>
+      <small>{entry ? <IncidentTime value={entry.created} /> : 'Pending'}</small>
+    </li>;
+  })}</ol>;
+}
+
+function IncidentTimeline({ history }) {
+  return <ol className="timeline">{history.map((event, index) => (
+    <li key={index}><strong>{event.status}</strong><small> · <IncidentTime value={event.created} /></small><p>{event.note}</p></li>
+  ))}</ol>;
+}
+
+function isActiveAssignment(incident) {
+  return ['Response dispatched', 'Under control'].includes(incident.status);
+}
+
+function AssignmentActions({ incident, onAction }) {
+  const [pending, setPending] = useState(false);
+  if (!isActiveAssignment(incident)) return null;
+  async function submit(action, data) {
+    if (pending) return false;
+    setPending(true);
+    try {
+      return await onAction(incident.id, action, data);
+    } finally {
+      setPending(false);
+    }
+  }
+  return (
+    <section className="panel">
+      <h2>Assignment actions</h2>
+      {incident.acknowledged_at ? <>
+        <p className="muted">Acknowledged · <IncidentTime value={incident.acknowledged_at} /></p>
+        <form onSubmit={async event => {
+          event.preventDefault();
+          const form = event.currentTarget;
+          const note = new FormData(form).get('note');
+          if (await submit('progress', { note })) form.reset();
+        }}>
+          <label>Progress update<textarea name="note" maxLength={1000} required /></label>
+          <button disabled={pending}>Log progress</button>
+        </form>
+      </> : <button disabled={pending} onClick={() => submit('acknowledge', {})}>Acknowledge assignment</button>}
+    </section>
+  );
+}
+
+export function Assignments({ incidents }) {
+  const active = incidents.filter(isActiveAssignment);
+  const finished = incidents.filter(incident => !isActiveAssignment(incident));
+  return (
+    <>
+      <Heading title="My team’s assignments" subtitle={"Acknowledge dispatches and log progress for your team."} />
+      <div className="section-stack">
+        <section className="panel table-panel"><h2>Active assignments</h2>
+          {active.length ? <div className="queue-list">{active.map(incident => (
+            <article className="queue-row" key={incident.id}>
+              <div>
+                <div className="record-top"><SeverityBadge severity={incident.severity} />
+                  <Badge>{incident.acknowledged_at ? 'Acknowledged' : 'Acknowledgement needed'}</Badge></div>
+                <h3>{incident.title}</h3><p className="muted">{incident.location}</p>
+                {incident.dispatch_instructions && <p>{incident.dispatch_instructions}</p>}
+              </div>
+              <a className="button" href={`#incident/${incident.id}`}>Open assignment<span className="sr-only"> {incident.reference}</span></a>
+            </article>
+          ))}</div> : <p className="empty-state">Your team has no active assignments.</p>}
+        </section>
+        {finished.length > 0 && <section className="panel table-panel"><h2>Past assignments</h2><QueueRows incidents={finished} /></section>}
+      </div>
+    </>
+  );
+}
+
+export function IncidentDetail({ incident, role, catalog, onAction }) {
+  if (!incident) return <Heading title="Incident unavailable" subtitle="Return to the incident list and try again." />;
+  const reviewing = role === 'officer' && verificationPending(incident);
+  const [backRoute, backLabel] = {
+    civilian: ['reports', 'Track my reports'], officer: ['queue', 'Incident queue'],
+    responder: ['home', 'My team’s assignments'], admin: ['operations', 'Operations overview'],
+  }[role];
+  return (
+    <>
+      <a className="back-link" href={`#${backRoute}`}>{backLabel}</a>
+      <Heading title={reviewing ? `Review incident ${incident.reference}` : incident.title}
+        subtitle={`${reviewing ? incident.title : incident.reference} · ${incident.location}`} />
+      <ProgressSteps incident={incident} />
+      <div className="columns">
+        <section className="panel">
+          <h2>Incident report</h2>
+          <div className="record-top"><SeverityBadge severity={incident.severity} /><Badge>{incident.status}</Badge></div>
+          <p className="muted">{incident.category} · <IncidentTime value={incident.created} /></p>
+          <p>{incident.description}</p>
+          {incident.affected_area && <p><strong>Confirmed affected area</strong> · {incident.affected_area}</p>}
+          {incident.safety && <><h3>Safety instructions</h3><p>{incident.safety}</p></>}
+          {incident.team && <p><strong>Response team</strong> · {incident.team}</p>}
+          {incident.dispatch_instructions && <p><strong>Dispatch instructions</strong> · {incident.dispatch_instructions}</p>}
+          {incident.evidence?.length > 0 && <div className="evidence-grid">
+            {incident.evidence.map(photo => <a key={photo.id} href={`/api/evidence/${photo.id}`} target="_blank" rel="noreferrer">
+              <img src={`/api/evidence/${photo.id}`} alt={photo.name} loading="lazy" />
+            </a>)}
+          </div>}
+        </section>
+        <section className="panel">
+          <h2>Status history</h2>
+          <IncidentTimeline history={incident.history} />
+        </section>
+      </div>
+      {role === 'officer' && <DecisionForms key={`${incident.id}:${incident.status}`} incident={incident} catalog={catalog} onAction={onAction} />}
+      {role === 'responder' && <AssignmentActions key={incident.id} incident={incident} onAction={onAction} />}
+    </>
+  );
+}
+
+function AlertCards({ items }) {
+  if (!items.length) return <p className="panel empty-state">No active verified alerts.</p>;
+  return items.map(item => (
+    <article key={item.id} className={item.severity === 'Critical' ? 'record alert-record urgent' : 'record alert-record'}>
+      <div>
+        <SeverityBadge severity={item.severity} />
+        <h3>{item.category} alert</h3><p className="muted">{item.affected_area || item.reference}</p><p>{item.safety}</p>
+      </div>
+      <a className="button secondary" href={`#alert/${item.id}`}>
+        View status updates<span className="sr-only"> {item.reference}</span>
+      </a>
+    </article>
+  ));
+}
+
+export function Alerts({ alerts }) {
+  return <><Heading title="Public alerts" subtitle="Safety instructions from verified incidents." /><AlertCards items={alerts} /></>;
+}
+
+export function AlertDetail({ alert }) {
+  if (!alert) return <Heading title="Alert unavailable" subtitle="This alert may no longer be active." />;
+  return (
+    <>
+      <a className="back-link" href="#alerts">Public alerts</a>
+      <Heading title={`${alert.category} alert`} subtitle={alert.reference} />
+      <section className="panel">
+        <h2>Safety instructions</h2>
+        <div className="record-top"><SeverityBadge severity={alert.severity} /><Badge>{alert.status}</Badge></div>
+        {alert.affected_area && <p><strong>Affected area</strong> · {alert.affected_area}</p>}
+        <p>{alert.safety}</p>
+      </section>
+    </>
+  );
+}
+
+export function Reports({ incidents, officer = false }) {
+  const [selected, setSelected] = useState(null);
+  const incident = incidents.find(item => item.id === selected) ?? incidents[0];
+  return (
+    <>
+      <Heading title={officer ? 'Incident tracking' : 'Track my reports'} subtitle="Follow each incident from report to closure.">
+        {!officer && <ReportLink />}
+      </Heading>
+      {!incident ? <p className="panel empty-state">No reports to show.</p> : <div className="tracking-grid">
+        <div className="tracking-list" aria-label="Reports">
+          {incidents.map(item => <button type="button" className="secondary tracking-choice" key={item.id}
+            aria-pressed={incident.id === item.id} onClick={() => setSelected(item.id)}>
+            <span className="record-top"><small>{item.reference}</small><SeverityBadge severity={item.severity} /></span>
+            <strong>{item.title}</strong><Badge>{item.status}</Badge>
+          </button>)}
+        </div>
+        <div className="section-stack">
+          <section className="panel">
+            <h2>{incident.title}</h2><p className="muted">{incident.location}</p>
+            <a href={`#incident/${incident.id}`}>Full details →</a>
+          </section>
+          <ProgressSteps incident={incident} />
+          <section className="panel"><h2>Timeline of updates</h2><IncidentTimeline history={incident.history} /></section>
+        </div>
+      </div>}
+    </>
+  );
+}
+
+export function LiveMap({ alerts }) {
+  const [filter, setFilter] = useState('');
+  const matching = useMemo(() => alerts.filter(alert => !filter || alert.severity === filter), [alerts, filter]);
+  return (
+    <>
+      <Heading title="Live map" subtitle="Active alerts with locations approved by an authority officer." />
+      <div className="map-layout">
+        <section className="panel"><h2>Verified incidents</h2>
+          <label className="map-filter">Severity<select value={filter} onChange={event => setFilter(event.target.value)}>
+            <option value="">All severities</option>{severities.map(value => <option key={value}>{value}</option>)}
+          </select></label>
+          {matching.length ? <ul className="clean-list">{matching.map(alert => (
+            <li key={alert.id}><a href={`#alert/${alert.id}`}>{alert.category} alert</a><p>{alert.affected_area || alert.reference}</p></li>
+          ))}</ul> : <p className="muted">No active alerts match this filter.</p>}
+        </section>
+        <IncidentMap alerts={matching} />
+      </div>
+    </>
+  );
+}
+
+export function Dashboard({ incidents, alerts, role }) {
+  if (role === 'officer' || role === 'admin') {
+    const pending = incidents.filter(verificationPending).sort((first, second) =>
+      severities.indexOf(first.severity) - severities.indexOf(second.severity) || first.created.localeCompare(second.created));
+    if (role === 'officer') return (
+      <>
+        <Heading title="Needs verification" subtitle="Review evidence, confirm the affected area, and preview the public warning.">
+          <a className="button secondary" href="#queue">Open incident queue</a>
+        </Heading>
+        <section className="panel table-panel"><h2>Pending reports <small>{pending.length}</small></h2><QueueRows incidents={pending} review empty="There are no reports awaiting verification." /></section>
+      </>
+    );
+    return (
+      <>
+        <Heading title="Operations overview" subtitle="View the verification backlog and active incidents." />
+        <IncidentMetrics incidents={incidents} />
+        <section className="panel table-panel"><h2>Needs verification</h2><QueueRows incidents={pending} /></section>
+      </>
+    );
+  }
+  const ranked = [...alerts].sort((first, second) => severities.indexOf(first.severity) - severities.indexOf(second.severity));
+  const warning = ranked[0];
+  const district = incidents.find(item => item.district)?.district;
+  const nearby = district ? ranked.filter(item => item.affected_area?.toLowerCase().includes(district.toLowerCase())) : [];
+  return (
+    <>
+      <Heading title="Civilian dashboard" subtitle="Verified warnings and your disaster reports" />
+      <div className="section-stack">
+        {warning ? <section className={`home-warning${warning.severity === 'Critical' ? ' home-warning-critical' : ''}`} aria-label="Active warning">
+          <div><span>{warning.severity} warning{warning.affected_area ? ` · ${warning.affected_area}` : ''}</span>
+            <h2>{warning.category} alert</h2><p>{warning.safety}</p></div>
+          <a className="button secondary" href={`#alert/${warning.id}`}>Safety instructions →</a>
+        </section> : <section className="panel warning-empty"><h2>Active warnings</h2><p>No active verified alerts.</p></section>}
+        <section className="home-report"><div><h2>Report a disaster</h2><p>Describe what happened and where.</p></div><ReportLink /></section>
+        <div className="home-columns">
+          <section className="panel table-panel"><header className="home-panel-header">
+            <div><h2>{nearby.length ? `Verified incidents near ${district}` : 'Verified incidents'}</h2><p>Published incident locations</p></div>
+            <a href="#map">Open live map →</a>
+          </header>
+          <IncidentMap alerts={nearby.length ? nearby : ranked} />
+          {(nearby.length ? nearby : ranked).slice(0, 3).map(item => <div className="dashboard-alert-row" key={item.id}>
+            <SeverityBadge severity={item.severity} /><a href={`#alert/${item.id}`}>{item.category} alert</a><small>{item.affected_area || item.reference}</small>
+          </div>)}
+          </section>
+          <section className="panel table-panel"><header className="home-panel-header"><div><h2>My reports</h2><p>{incidents.length} submitted</p></div><a href="#reports">Track all →</a></header>
+            <QueueRows incidents={incidents.slice(0, 3)} empty="You haven’t submitted any reports yet." />
+          </section>
+        </div>
+      </div>
+    </>
+  );
+}
