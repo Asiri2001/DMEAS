@@ -17,7 +17,7 @@ export function IncidentMap({ alerts, selectedId }) {
   const [tilesFailed, setTilesFailed] = useState(false);
 
   useEffect(() => {
-    const map = L.map(container.current, { scrollWheelZoom: false, minZoom: 5, zoomAnimation: false }).setView(center, 7);
+    const map = L.map(container.current, { scrollWheelZoom: true, minZoom: 5, zoomAnimation: false }).setView(center, 7);
     const layer = L.layerGroup().addTo(map);
     const basemap = L.tileLayer(tiles, { attribution, maxZoom: 19 });
     basemap.on('tileerror', () => setTilesFailed(true));
