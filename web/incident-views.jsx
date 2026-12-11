@@ -501,15 +501,6 @@ export function Reports({ incidents, officer = false }) {
   );
 }
 
-const historicalIncidents = [
-  { date: 'May 2017', title: 'Flash floods and landslides', detail: 'Heavy rain on 25–26 May triggered flooding and landslides across 15 districts.',
-    source: 'https://documents1.worldbank.org/curated/en/869761516687708776/pdf/Sri-Lanka-Rapid-post-disaster-needs-assessment-floods-and-landslides.pdf#page=21' },
-  { date: 'May 2016', title: 'Aranayake landslide', detail: 'Three villages in the Aranayake division of Kegalle District were buried during the heavy rains.',
-    source: 'https://documents.worldbank.org/pt/publication/documents-reports/documentdetail/872611496221419957' },
-  { date: 'December 2004', title: 'Indian Ocean tsunami', detail: 'The tsunami displaced communities along the Sri Lankan coast.',
-    source: 'https://blogs.worldbank.org/en/jobs/creating-employment-post-conflict-and-fragile-states' },
-];
-
 export function LiveMap({ alerts }) {
   const [filter, setFilter] = useState('');
   const [category, setCategory] = useState('');
@@ -539,14 +530,6 @@ export function LiveMap({ alerts }) {
         </section></div>
         <IncidentMap alerts={matching} selectedId={selectedId} />
       </div>
-      <details className="panel historical-incidents">
-        <summary>Historical incidents in Sri Lanka</summary>
-        <ul className="clean-list">{historicalIncidents.map(item => (
-          <li key={item.date}><small>{item.date}</small><h3>{item.title}</h3>
-            <p>{item.detail}</p><a href={item.source} aria-label={`World Bank source for ${item.title}`}>World Bank source ↗</a>
-          </li>
-        ))}</ul>
-      </details>
     </>
   );
 }

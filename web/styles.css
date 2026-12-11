@@ -393,8 +393,3 @@ tbody tr:nth-child(even) { background: #f7fafc; }
 .map-sidebar h2 { display: flex; align-items: center; justify-content: space-between; }
 .map-count { border-radius: 12px; background: #e7f1fa; color: #075ca8; padding: 2px 9px; font-size: 13px; }
 .brand span svg { width: 24px; height: 24px; }
-
-.historical-incidents { margin-top: 18px; }
-.historical-incidents summary { font-weight: 650; cursor: pointer; }
-.historical-incidents li { border-top: 1px solid var(--line); padding: 14px 0; }
-.historical-incidents small { color: var(--muted); }
