@@ -9,12 +9,29 @@ import { Administration, roleLabels } from './admin.jsx';
 import './styles.css';
 
 const links = {
-  guest: [['alerts', 'Public alerts'], ['sign-in', 'Sign in'], ['register', 'Create account']],
+  guest: [['alerts', 'Public alerts'], ['map', 'Live map'], ['sign-in', 'Sign in'], ['register', 'Create account']],
   civilian: [['home', 'Dashboard'], ['report', 'Report a disaster'], ['map', 'Live map'], ['alerts', 'Public alerts'], ['reports', 'Track my reports']],
   officer: [['home', 'Needs verification'], ['queue', 'Incident queue'], ['map', 'Live map'], ['alerts', 'Public alerts'], ['reports', 'Incident tracking']],
   responder: [['home', 'My team’s assignments'], ['map', 'Live map'], ['alerts', 'Public alerts']],
-  admin: [['home', 'Administration'], ['alerts', 'Public alerts']],
+  admin: [['home', 'Administration'], ['map', 'Live map'], ['alerts', 'Public alerts']],
 };
+
+const iconPaths = {
+  home: 'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z',
+  map: 'm2 5 7-3 6 3 7-3v17l-7 3-6-3-7 3z M9 2v17 M15 5v17',
+  alerts: 'M5 17h14l-2-4V9a5 5 0 0 0-10 0v4z M10 20a2 2 0 0 0 4 0',
+  report: 'M12 3a9 9 0 1 0 .01 0z M8 12h8 M12 8v8',
+  queue: 'M8 5H4v16h16V5h-4 M8 3h8v4H8z M8 12h8 M8 16h6',
+  reports: 'M3 18h5l4-12h9 M3 12h4 M17 12h4',
+  'sign-in': 'M14 3h6v18h-6 M3 12h12 M10 7l5 5-5 5',
+  register: 'M9 3a4 4 0 1 0 .01 0z M2 21v-2a7 7 0 0 1 13-3 M19 12v8 M15 16h8',
+  signal: 'M12 10a2 2 0 1 0 .01 0z M12 14v7 M7 7a7 7 0 0 0 0 10 M17 7a7 7 0 0 1 0 10 M4 4a11 11 0 0 0 0 16 M20 4a11 11 0 0 1 0 16',
+};
+
+function NavIcon({ name }) {
+  return <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+    strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={iconPaths[name] || iconPaths.queue} /></svg>;
+}
 
 function getRoute() {
   return window.location.hash.slice(1) || 'home';
@@ -265,11 +282,11 @@ function App() {
     <>
       <aside onClick={clearLinkFeedback}>
         <a className="brand" href="#home">
-          <span aria-hidden="true">D</span><strong>DMEAS<small>Sri Lanka Emergency Alerts</small></strong>
+          <span aria-hidden="true"><NavIcon name="signal" /></span><strong>DMEAS<small>Sri Lanka Emergency Alerts</small></strong>
         </a>
         <nav aria-label="Main navigation">
           {navigation.map(([key, label]) => (
-            <a key={key} href={`#${key}`} aria-current={key === currentPage ? 'page' : undefined}>{label}</a>
+            <a key={key} href={`#${key}`} aria-current={key === currentPage ? 'page' : undefined}><NavIcon name={key} />{label}</a>
           ))}
         </nav>
       </aside>

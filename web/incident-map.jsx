@@ -68,7 +68,7 @@ export function IncidentMap({ alerts, selectedId }) {
   }, [alerts]);
 
   useEffect(() => {
-    const marker = markers.current.get(selectedId);
+    const marker = markers.current.get(selectedId?.id);
     if (!marker) return;
     mapRef.current.setView(marker.getLatLng(), Math.max(mapRef.current.getZoom(), 10), { animate: false });
     marker.openPopup();

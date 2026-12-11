@@ -55,17 +55,9 @@ nav a {
   text-decoration: none;
 }
 
-nav a::before {
-  content: "";
-  width: 6px;
-  height: 6px;
-  flex: 0 0 6px;
-  border-radius: 50%;
-  border: 1px solid currentColor;
-}
-
+nav svg { flex-shrink: 0; }
 nav a:hover, nav [aria-current] { background: #203a56; color: white; }
-nav [aria-current]::before { background: #8fc9ff; border-color: #8fc9ff; }
+nav [aria-current] svg { color: #9bd4ff; }
 
 .topbar {
   min-height: 64px;
@@ -396,3 +388,13 @@ tbody tr:nth-child(even) { background: #f7fafc; }
 .map-result > a { display: block; margin-top: 4px; font-weight: 650; }
 .map-result button { font-size: 13px; margin-top: 4px; }
 .map-result button[aria-pressed="true"] { background: #eaf3fb; border-color: var(--blue); }
+
+.map-sidebar { display: grid; gap: 16px; }
+.map-sidebar h2 { display: flex; align-items: center; justify-content: space-between; }
+.map-count { border-radius: 12px; background: #e7f1fa; color: #075ca8; padding: 2px 9px; font-size: 13px; }
+.brand span svg { width: 24px; height: 24px; }
+
+.historical-incidents { margin-top: 18px; }
+.historical-incidents summary { font-weight: 650; cursor: pointer; }
+.historical-incidents li { border-top: 1px solid var(--line); padding: 14px 0; }
+.historical-incidents small { color: var(--muted); }

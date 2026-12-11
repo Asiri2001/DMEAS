@@ -501,6 +501,15 @@ export function Reports({ incidents, officer = false }) {
   );
 }
 
+const historicalIncidents = [
+  { date: 'May 2017', title: 'Flash floods and landslides', detail: 'Heavy rain on 25–26 May triggered flooding and landslides across 15 districts.',
+    source: 'https://documents1.worldbank.org/curated/en/869761516687708776/pdf/Sri-Lanka-Rapid-post-disaster-needs-assessment-floods-and-landslides.pdf#page=21' },
+  { date: 'May 2016', title: 'Aranayake landslide', detail: 'Three villages in the Aranayake division of Kegalle District were buried during the heavy rains.',
+    source: 'https://documents.worldbank.org/pt/publication/documents-reports/documentdetail/872611496221419957' },
+  { date: 'December 2004', title: 'Indian Ocean tsunami', detail: 'The tsunami displaced communities along the Sri Lankan coast.',
+    source: 'https://blogs.worldbank.org/en/jobs/creating-employment-post-conflict-and-fragile-states' },
+];
+
 export function LiveMap({ alerts }) {
   const [filter, setFilter] = useState('');
   const [category, setCategory] = useState('');
@@ -511,24 +520,33 @@ export function LiveMap({ alerts }) {
     <>
       <Heading title="Live map" subtitle="Active alerts with locations approved by an authority officer." />
       <div className="map-layout">
-        <section className="panel"><h2>Verified incidents</h2>
+        <div className="map-sidebar"><section className="panel"><h2>Map filters</h2>
           <label className="map-filter">Severity<select value={filter} onChange={event => { setFilter(event.target.value); setSelectedId(null); }}>
             <option value="">All severities</option>{severities.map(value => <option key={value}>{value}</option>)}
           </select></label>
           <label className="map-filter">Category<select value={category} onChange={event => { setCategory(event.target.value); setSelectedId(null); }}>
             <option value="">All categories</option>{categories.map(value => <option key={value}>{value}</option>)}
           </select></label>
+        </section><section className="panel"><h2>Verified incidents <span className="map-count">{matching.length}</span></h2>
           {matching.length ? <ul className="clean-list">{matching.map(alert => (
             <li className="map-result" key={alert.id}>
               <SeverityBadge severity={alert.severity} /><a href={`#alert/${alert.id}`}>{alert.category} alert</a>
               <p>{alert.affected_area || alert.reference}</p>
-              {hasPublicPin(alert) ? <button className="secondary" type="button" aria-pressed={selectedId === alert.id}
-                onClick={() => setSelectedId(selectedId === alert.id ? null : alert.id)}>Show on map</button> : <small>Location pin unavailable</small>}
+              {hasPublicPin(alert) ? <button className="secondary" type="button"
+                onClick={() => setSelectedId({ id: alert.id })}>Show on map</button> : <small>Location pin unavailable</small>}
             </li>
-          ))}</ul> : <p className="muted">No active alerts match this filter.</p>}
-        </section>
+          ))}</ul> : <p className="muted">{alerts.length ? "No active alerts match these filters." : "There are no active public alerts."}</p>}
+        </section></div>
         <IncidentMap alerts={matching} selectedId={selectedId} />
       </div>
+      <details className="panel historical-incidents">
+        <summary>Historical incidents in Sri Lanka</summary>
+        <ul className="clean-list">{historicalIncidents.map(item => (
+          <li key={item.date}><small>{item.date}</small><h3>{item.title}</h3>
+            <p>{item.detail}</p><a href={item.source} aria-label={`World Bank source for ${item.title}`}>World Bank source ↗</a>
+          </li>
+        ))}</ul>
+      </details>
     </>
   );
 }
