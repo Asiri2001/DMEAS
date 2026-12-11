@@ -275,7 +275,7 @@ function App() {
       </aside>
       <div className="workspace">
         <header className="topbar">
-          <span className="badge">Coursework demo</span>
+          <span className="workspace-title">Disaster Management &amp; Emergency Alerts</span>
           {account && <div className="account-controls">
             <span className="account-avatar" aria-hidden="true">{account.email.slice(0, 2).toUpperCase()}</span>
             <span title={account.email}>{roleLabels[role]}</span>

@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { actions, activeAlerts, categories, severities, verificationPending } from './incident.js';
-import { IncidentMap } from './incident-map.jsx';
+import { hasPublicPin, IncidentMap } from './incident-map.jsx';
 
 const dateFormatter = new Intl.DateTimeFormat('en-LK', {
   dateStyle: 'medium',
@@ -503,20 +503,31 @@ export function Reports({ incidents, officer = false }) {
 
 export function LiveMap({ alerts }) {
   const [filter, setFilter] = useState('');
-  const matching = useMemo(() => alerts.filter(alert => !filter || alert.severity === filter), [alerts, filter]);
+  const [category, setCategory] = useState('');
+  const [selectedId, setSelectedId] = useState(null);
+  const matching = useMemo(() => alerts.filter(alert => (!filter || alert.severity === filter) &&
+    (!category || alert.category === category)), [alerts, filter, category]);
   return (
     <>
       <Heading title="Live map" subtitle="Active alerts with locations approved by an authority officer." />
       <div className="map-layout">
         <section className="panel"><h2>Verified incidents</h2>
-          <label className="map-filter">Severity<select value={filter} onChange={event => setFilter(event.target.value)}>
+          <label className="map-filter">Severity<select value={filter} onChange={event => { setFilter(event.target.value); setSelectedId(null); }}>
             <option value="">All severities</option>{severities.map(value => <option key={value}>{value}</option>)}
           </select></label>
+          <label className="map-filter">Category<select value={category} onChange={event => { setCategory(event.target.value); setSelectedId(null); }}>
+            <option value="">All categories</option>{categories.map(value => <option key={value}>{value}</option>)}
+          </select></label>
           {matching.length ? <ul className="clean-list">{matching.map(alert => (
-            <li key={alert.id}><a href={`#alert/${alert.id}`}>{alert.category} alert</a><p>{alert.affected_area || alert.reference}</p></li>
+            <li className="map-result" key={alert.id}>
+              <SeverityBadge severity={alert.severity} /><a href={`#alert/${alert.id}`}>{alert.category} alert</a>
+              <p>{alert.affected_area || alert.reference}</p>
+              {hasPublicPin(alert) ? <button className="secondary" type="button" aria-pressed={selectedId === alert.id}
+                onClick={() => setSelectedId(selectedId === alert.id ? null : alert.id)}>Show on map</button> : <small>Location pin unavailable</small>}
+            </li>
           ))}</ul> : <p className="muted">No active alerts match this filter.</p>}
         </section>
-        <IncidentMap alerts={matching} />
+        <IncidentMap alerts={matching} selectedId={selectedId} />
       </div>
     </>
   );

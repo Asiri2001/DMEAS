@@ -7,10 +7,13 @@ const colors = { Critical: '#be172a', High: '#a8440b', Medium: '#89620d', Low: '
 const tiles = import.meta.env.VITE_MAP_TILE_URL || 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
 const attribution = '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors';
 
-export function IncidentMap({ alerts }) {
+export const hasPublicPin = alert => Number.isFinite(alert.public_lat) && Number.isFinite(alert.public_lng);
+
+export function IncidentMap({ alerts, selectedId }) {
   const container = useRef(null);
   const mapRef = useRef(null);
   const layerRef = useRef(null);
+  const markers = useRef(new Map());
   const [tilesFailed, setTilesFailed] = useState(false);
 
   useEffect(() => {
@@ -39,7 +42,8 @@ export function IncidentMap({ alerts }) {
     const layer = layerRef.current;
     const map = mapRef.current;
     layer.clearLayers();
-    const points = alerts.filter(alert => Number.isFinite(alert.public_lat) && Number.isFinite(alert.public_lng));
+    markers.current.clear();
+    const points = alerts.filter(hasPublicPin);
     points.forEach(alert => {
       const element = document.createElement('div');
       const link = document.createElement('a');
@@ -51,9 +55,10 @@ export function IncidentMap({ alerts }) {
         area.textContent = alert.affected_area;
         element.append(area);
       }
-      L.circleMarker([alert.public_lat, alert.public_lng], {
+      const marker = L.circleMarker([alert.public_lat, alert.public_lng], {
         radius: 9, color: '#fff', weight: 2, fillColor: colors[alert.severity] || '#075ca8', fillOpacity: 1,
       }).bindPopup(element).addTo(layer);
+      markers.current.set(alert.id, marker);
     });
     if (points.length) {
       map.fitBounds(points.map(item => [item.public_lat, item.public_lng]), { padding: [24, 24], maxZoom: 10, animate: false });
@@ -61,6 +66,13 @@ export function IncidentMap({ alerts }) {
       map.setView(center, 7, { animate: false });
     }
   }, [alerts]);
+
+  useEffect(() => {
+    const marker = markers.current.get(selectedId);
+    if (!marker) return;
+    mapRef.current.setView(marker.getLatLng(), Math.max(mapRef.current.getZoom(), 10), { animate: false });
+    marker.openPopup();
+  }, [alerts, selectedId]);
 
   return (
     <div className="map-container">

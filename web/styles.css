@@ -385,3 +385,14 @@ tbody tr:nth-child(even) { background: #f7fafc; }
   .account-controls { flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
   .account-controls .account-avatar { display: none; }
 }
+
+.workspace-title { font-weight: 650; color: var(--navy); line-height: 1.25; }
+.topbar { flex-wrap: wrap; }
+.panel, .record, .metric { box-shadow: 0 1px 2px #1021360d; }
+.home-report { background: linear-gradient(110deg, #084a80, #075ca8); color: white; }
+.home-report .button { background: white; color: #075ca8; border-color: white; }
+.home-report .button:hover { background: #eaf3fb; }
+.map-layout .map-filter + .map-filter { margin-top: 12px; }
+.map-result > a { display: block; margin-top: 4px; font-weight: 650; }
+.map-result button { font-size: 13px; margin-top: 4px; }
+.map-result button[aria-pressed="true"] { background: #eaf3fb; border-color: var(--blue); }
