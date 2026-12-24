@@ -6,12 +6,14 @@ import {
 } from './incident.js';
 import { AlertDetail, Alerts, Assignments, Dashboard, Heading, IncidentDetail, IncidentQueue, LiveMap, ReportForm, Reports } from './incident-views.jsx';
 import { Administration, roleLabels } from './admin.jsx';
+import { request as requestApi } from './incident.js';
+import { Analytics, Community, Inbox, Profile, Recovery } from './tools.jsx';
 import './styles.css';
 
 const links = {
   guest: [['alerts', 'Public alerts'], ['map', 'Live map'], ['sign-in', 'Sign in'], ['register', 'Create account']],
   civilian: [['home', 'Dashboard'], ['report', 'Report a disaster'], ['map', 'Live map'], ['alerts', 'Public alerts'], ['reports', 'Track my reports']],
-  officer: [['home', 'Needs verification'], ['queue', 'Incident queue'], ['map', 'Live map'], ['alerts', 'Public alerts'], ['reports', 'Incident tracking']],
+  officer: [['home', 'Needs verification'], ['report','Report a disaster'], ['queue', 'Incident queue'], ['map', 'Live map'], ['alerts', 'Public alerts'], ['reports', 'Incident tracking']],
   responder: [['home', 'My team’s assignments'], ['map', 'Live map'], ['alerts', 'Public alerts']],
   admin: [['home', 'Administration'], ['map', 'Live map'], ['alerts', 'Public alerts']],
 };
@@ -72,6 +74,7 @@ function AccountForm({ registering, onSubmit }) {
         {registering && <p className="muted">Use at least 12 characters.</p>}
         <button disabled={pending}>{action}</button>
       </form>
+      {!registering && <a href="#forgot">Forgot password?</a>}
       <p>{registering ? <a href="#sign-in">Sign in to an existing account</a> : <a href="#register">Create a civilian account</a>}</p>
     </section>
   );
@@ -88,12 +91,14 @@ function App() {
   const [districts, setDistricts] = useState(null);
   const [catalog, setCatalog] = useState(null);
   const [administration, setAdministration] = useState(null);
+  const [me, setMe] = useState(null);
+  const [community, setCommunity] = useState({announcements:[],facilities:[]});
   const [signingOut, setSigningOut] = useState(false);
   const activeRequest = useRef(null);
   const currentAccount = useRef(undefined);
   const role = account?.role ?? 'guest';
   const officer = role === 'officer';
-  const reporting = route === 'report' && role === 'civilian';
+  const reporting = route === 'report' && (officer || role === 'civilian');
   const viewingIncident = route.startsWith('incident/');
   const viewingAlert = route.startsWith('alert/');
   const publicPage = route === 'alerts' || route === 'map' || viewingAlert || (route === 'home' && role === 'guest');
@@ -103,11 +108,21 @@ function App() {
   const canReadIncidents = account && !publicPage && !accountPage && !reporting && !adminPage && !needsIncidentAccess;
   const currentPage = viewingIncident ? ({ officer: 'queue', civilian: 'reports', responder: 'home', admin: 'operations' }[role])
     : adminPage ? 'home' : publicPage && route !== 'map' ? 'alerts' : route;
-  const navigation = role === 'admin' && account.incident_access ? [...links.admin, ['operations', 'Operations overview']] : links[role];
+  const baseLinks = role === 'admin' && account.incident_access ? [...links.admin, ['operations', 'Operations overview']] : links[role];
+
+  const analytics = officer || (role === 'admin' && account.incident_access);
+  const navigation = [...baseLinks];
+  if (analytics) navigation.push(['analytics','Analytics']);
+  if (role === 'admin') navigation.push(['facilities','Facilities']);
+  if (account) {
+    const unread = me?.notices.filter(n => !n.seen).length;
+    navigation.push(['inbox',unread ? 'Notifications ('+unread+')' : 'Notifications'], ['profile','My profile']);
+  }
 
   const changeAccount = useCallback(next => {
     activeRequest.current?.abort();
     currentAccount.current = next;
+    setMe(null);
     setIncidents(null);
     setCatalog(null);
     setAdministration(null);
@@ -137,14 +152,18 @@ function App() {
     activeRequest.current = request;
     setLoadError('');
     try {
-      const [reports, publicAlerts, options, teams, admin] = await Promise.all([
+      const [reports, publicAlerts, options, teams, admin, personal, directory] = await Promise.all([
         canReadIncidents ? fetchIncidents(request.signal) : null,
         publicPage || (role === 'civilian' && route === 'home') ? fetchAlerts(request.signal) : null,
-        reporting ? fetchOptions(request.signal) : null,
+        fetchOptions(request.signal),
         officer && viewingIncident ? fetchTeams(request.signal) : null,
         adminPage ? fetchAdministration(request.signal) : null,
+        account ? requestApi('/api/me',{signal:request.signal}) : null,
+        requestApi('/api/community',{signal:request.signal}),
       ]);
       if (request.signal.aborted) return;
+      if (personal) setMe(personal);
+      setCommunity(previous => JSON.stringify(previous) === JSON.stringify(directory) ? previous : directory);
       if (reports) setIncidents(reports);
       if (publicAlerts) setAlerts(previous => JSON.stringify(previous) === JSON.stringify(publicAlerts) ? previous : publicAlerts);
       if (options) setDistricts(options.districts);
@@ -159,7 +178,7 @@ function App() {
         setLoadError(error.message);
       }
     }
-  }, [adminPage, canReadIncidents, changeAccount, officer, publicPage, reporting, role, route, viewingIncident]);
+  }, [account, adminPage, canReadIncidents, changeAccount, officer, publicPage, reporting, role, route, viewingIncident]);
 
   useEffect(() => {
     if (account !== undefined && !accountPage) refresh();
@@ -167,12 +186,12 @@ function App() {
   }, [account, accountPage, refresh, reporting]);
 
   useEffect(() => {
-    if (account === undefined || !publicPage) return undefined;
+    if (account === undefined || accountPage || reporting) return undefined;
     const timer = window.setInterval(() => {
       if (!document.hidden) refresh();
-    }, 30000);
+    }, 15000);
     return () => window.clearInterval(timer);
-  }, [account, publicPage, refresh]);
+  }, [account, accountPage, reporting, refresh]);
 
   async function enterAccount(data, registering) {
     setFeedback('');
@@ -207,7 +226,7 @@ function App() {
       if (stillReporting()) {
         setIncidents(null);
         setFeedback(`Report ${result.reference} received. Awaiting verification.`);
-        window.location.hash = `incident/${result.id}`;
+        window.location.hash = result.forwarded ? 'queue' : `incident/${result.id}`;
       }
     } catch (error) {
       if (stillReporting()) {
@@ -244,16 +263,20 @@ function App() {
       </div>
     );
     if (account === undefined) return <p role="status">Loading DMEAS…</p>;
+    if (route === 'forgot' || route.startsWith('reset/')) return <Recovery key={route} token={route.split('/')[1]} />;
     if (accountPage) {
       if (account) return <p>You’re signed in. <a href="#home">Go to your dashboard</a></p>;
       return <AccountForm key={route} registering={route === 'register'} onSubmit={enterAccount} />;
     }
+    if (route === 'profile') return me && districts ? <Profile account={account} me={me} districts={districts} refresh={refresh} /> : loading('profile');
+    if (route === 'inbox') return me ? <Inbox me={me} refresh={refresh} /> : loading('inbox');
+    if (route === 'facilities' && role === 'admin' && districts) return <Community facilities data={community} districts={districts} refresh={refresh} />;
     if (reporting) return districts ? <ReportForm onReport={report} districts={districts} /> : loading('report options');
     if (publicPage) {
       if (!alerts) return loading('alerts');
       if (viewingAlert) return <AlertDetail alert={alerts.find(item => String(item.id) === route.split('/')[1])} />;
-      if (route === 'map') return <LiveMap alerts={alerts} />;
-      return <Alerts alerts={alerts} />;
+      if (route === 'map') return <LiveMap alerts={alerts} facilities={community.facilities} districts={districts || []} />;
+      return <><Community data={community} officer={officer && !account.team_id} refresh={refresh} districts={districts || []} /><Alerts alerts={alerts} /></>;
     }
     if (adminPage) return administration ? <Administration section={route.split('/')[1]} data={administration}
       account={account} onRefresh={refresh} onFeedback={setFeedback} /> : loading('administration');
@@ -261,15 +284,21 @@ function App() {
     if (!incidents || (role === 'civilian' && route === 'home' && !alerts)) {
       return loading('incidents');
     }
+    if (route === 'analytics' && analytics) return <Analytics incidents={incidents} districts={districts || []} />;
     if (viewingIncident) {
       const id = route.split('/')[1];
       if (officer && !catalog) return loading('response teams');
-      return <IncidentDetail incident={incidents.find(item => String(item.id) === id)} role={role} catalog={catalog} onAction={updateIncident} />;
+      return <IncidentDetail key={id} refresh={refresh} incident={incidents.find(item => String(item.id) === id)} role={role} catalog={catalog} onAction={updateIncident} />;
     }
     if (route === 'queue' && officer) return <IncidentQueue incidents={incidents} />;
     if (route === 'reports' && (role === 'civilian' || officer)) return <Reports incidents={incidents} officer={officer} />;
-    if (role === 'responder') return <Assignments incidents={incidents} />;
-    return <Dashboard incidents={incidents} alerts={alerts ?? []} role={role} />;
+    if (officer || role === 'responder') return <>
+      <p className="unit-label">{me?.profile.name || account.email} · {roleLabels[role]}<br />
+        {me?.unit ? me.unit.agency + ' / ' + me.unit.team : !account.team_id && officer ? 'National operations' : ''}
+      </p>
+      {officer ? <Dashboard incidents={incidents} role={role} /> : <Assignments incidents={incidents} />}
+    </>;
+    return <Dashboard incidents={incidents} alerts={alerts ?? []} districtPreference={me?.profile.district} role={role} />;
   }
 
   function loading(name) { return loadError ? null : <p role="status">Loading {name}…</p>; }

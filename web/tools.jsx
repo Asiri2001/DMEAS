@@ -1,0 +1,192 @@
+import { useState } from 'react';
+import { post, categories, severities } from './incident.js';
+import { Heading, IncidentTime } from './incident-views.jsx';
+import { PinPicker } from './incident-map.jsx';
+
+export function Submit({ path, children, label, after, extra = {}, clear = false }) {
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState('');
+  async function submit(event) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    if (busy) return;
+    setBusy(true);
+    setResult('');
+    try {
+      const fields = Object.fromEntries(new FormData(form));
+      if (fields.push) {
+        const permission = await Notification.requestPermission();
+        if (permission !== 'granted') throw new Error('Allow notifications in the browser to enable push.');
+        const registration = await navigator.serviceWorker.register('/push.js');
+        await navigator.serviceWorker.ready;
+        fields.subscription = await registration.pushManager.getSubscription() ||
+          await registration.pushManager.subscribe({userVisibleOnly: true, applicationServerKey: fields.push});
+      }
+      const response = await post('/api/' + path, {...fields, ...extra});
+      if (clear) form.reset();
+      setResult(response.message);
+      await after?.();
+    } catch (error) {
+      setResult(error.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  return <form onSubmit={submit}>{children}<button disabled={busy}>{busy ? 'Saving…' : label}</button>
+    {result && <p role="status">{result}</p>}</form>;
+}
+
+export function District({ districts, value }) {
+  return <label>District<select name="district" defaultValue={value || ''} required>
+    <option value="">Select district</option>{districts.map(d => <option key={d}>{d}</option>)}
+  </select></label>;
+}
+
+function NewPassword() {
+  return <label>New password<input type="password" name="password" minLength={12} maxLength={128} autoComplete="new-password" required /></label>;
+}
+
+export function Recovery({ token }) {
+  return <section className="panel account-panel"><h1>Reset password</h1>
+    {token ? <Submit path="reset" label="Reset password" extra={{token}} after={() => location.replace('/?reset#sign-in')}><NewPassword /></Submit> :
+      <Submit path="forgot" label="Send reset link"><label>Email<input name="email" type="email" required /></label></Submit>}
+    <a href="#sign-in">Back to sign in</a></section>;
+}
+
+export function Profile({ me, districts, refresh, account }) {
+  const {profile, channels, pushKey} = me;
+  return <><Heading title="My profile" subtitle={account.email} />
+    <div className="columns"><section className="panel"><h2>Contact and alerts</h2>
+      <Submit path="profile" label="Save preferences" after={refresh}>
+        <label>Full name<input name="name" required maxLength={100} defaultValue={profile.name} /></label>
+        <label>Mobile number<input type="tel" name="mobile" placeholder="077 123 4567" defaultValue={profile.mobile} /></label>
+        <District districts={districts} value={profile.district} />
+        <p className="muted">Your inbox receives district alerts and report updates. Choose additional channels below.</p>
+        {Object.entries({mail:'Email',sms:'SMS',push:'Browser push'}).map(([key,title]) => {
+          const available = channels[key] && (key !== 'push' || ('PushManager' in window && 'serviceWorker' in navigator));
+          return <label className="check-row" key={key}><input name={key} type="checkbox" value={key === 'push' ? pushKey : 'yes'}
+            defaultChecked={!!profile[key]} disabled={!available} />{title}{!available && ' · unavailable'}</label>;
+        })}
+      </Submit></section>
+      <section className="panel"><h2>Change password</h2>
+        <Submit path="password" label="Change password and sign out" after={() => location.replace('/?updated#sign-in')}>
+          <label>Current password<input name="current" type="password" autoComplete="current-password" required /></label><NewPassword />
+        </Submit></section></div></>;
+}
+
+export function Inbox({ me, refresh }) {
+  return <><Heading title="Notifications" subtitle="District alerts and updates on your reports and assignments.">
+    {me.notices.some(n => !n.seen) && <Submit path="read" extra={{id:me.notices[0].id}} label="Mark all as read" after={refresh} />}
+  </Heading>
+  {!me.notices.length && <p className="panel">No notifications yet.</p>}
+  {me.notices.map(n => <article key={n.id} className="record">
+    <div>{!n.seen && <span className="badge">Unread</span>} <IncidentTime value={n.created} /><p>{n.body}</p></div>
+    <a href={n.incident_id ? '#incident/'+n.incident_id : '#alerts'}>View details →</a></article>)}</>;
+}
+
+export function Coordination({ incident, refresh }) {
+  return <section className="panel"><h2>Team discussion</h2>
+    <ul className="clean-list">{incident.messages.map(m => <li key={m.id}><strong>{m.sender}</strong> · <IncidentTime value={m.created} /><p>{m.body}</p></li>)}</ul>
+    <Submit path="message" extra={{id:incident.id}} label="Send message" after={refresh} clear>
+      <label>Message to officers and assigned team<textarea name="body" required maxLength={1000} /></label>
+    </Submit>
+    {incident.safety && incident.status !== 'Closed' && <Submit path="share" extra={{id:incident.id}} label="Share alert with team" after={refresh} />}
+  </section>;
+}
+
+export function Community({ facilities, data, districts, refresh, officer }) {
+  const [pin,setPin] = useState(null);
+  const items = facilities ? data.facilities : data.announcements;
+  return <section className="panel"><h2>{facilities ? 'Available facilities' : 'Emergency announcements'}</h2>
+    {(facilities || officer) && <Submit path={facilities ? 'facility' : 'announce'} label={facilities ? 'Add confirmed location' : 'Publish announcement'}
+      extra={facilities && pin ? {public_lat:pin.lat,public_lng:pin.lng} : {}} after={() => {setPin(null);return refresh();}} clear>
+      <District districts={districts} />
+      {facilities ? <>
+        <label>Facility name<input name="name" required /></label>
+        <label>Type<select name="kind"><option>Hospital</option><option>Shelter</option></select></label>
+        <PinPicker value={pin} onChange={setPin} />
+      </> : <label>Public message<textarea name="body" maxLength={1000} required /></label>}
+    </Submit>}
+    <ul className="clean-list">{items.map(item => <li key={item.id}>
+      <strong>{item.district}</strong> · {facilities ? item.kind : <IncidentTime value={item.created} />}
+      <p>{item.name || item.body}</p>
+      {(facilities || officer) && <Submit path={facilities ? 'remove-facility' : 'withdraw'} extra={{id:item.id}}
+        label={facilities ? 'Remove from map' : 'Withdraw announcement'} after={refresh} />}
+    </li>)}</ul>
+    {!items.length && <p className="muted">No active entries.</p>}
+  </section>;
+}
+
+const localDate = value => new Intl.DateTimeFormat('sv-SE', {timeZone:'Asia/Colombo'}).format(new Date(value));
+
+function Chart({ title, rows, group }) {
+  const counts = new Map();
+  for (const row of rows) {
+    const key = group(row) || 'Unspecified';
+    counts.set(key, (counts.get(key) || 0) + 1);
+  }
+  return <section className="panel"><h2>{title}</h2>
+    {[...counts].sort(([a],[b]) => a.localeCompare(b)).map(([name,count]) =>
+      <div className="chart-bar" key={name}><span>{name}</span><meter min="0" max={rows.length} value={count} /><strong>{count}</strong></div>)}
+  </section>;
+}
+
+function minutes(row, status) {
+  const entry = row.history.find(e => e.status === status);
+  return entry ? (Date.parse(entry.created) - Date.parse(row.created)) / 60000 : null;
+}
+
+function exportRecords(rows) {
+  const fields = ['reference','created','category','district','severity','status','team'];
+  const values = rows.map(row => [...fields.map(key => row[key]),minutes(row,'Verified'),minutes(row,'Response dispatched')]);
+  const quote = value => {
+    let text = String(value ?? '');
+    if (/^\s*[=+@-]/.test(text)) text = "'" + text;
+    return '"' + text.replaceAll('"','""') + '"';
+  };
+  const csv = [[...fields,'verification_minutes','dispatch_minutes'],...values].map(row => row.map(quote).join(',')).join('\r\n');
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(new Blob([csv],{type:'text/csv;charset=utf-8'}));
+  link.download = 'DMEAS-incidents.csv';
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href),1000);
+}
+
+export function Analytics({ incidents, districts }) {
+  const [filters,setFilters] = useState({});
+  const rows = incidents.filter(row => {
+    const day = localDate(row.created);
+    return (!filters.from || day >= filters.from) && (!filters.to || day <= filters.to) &&
+      ['district','category','severity','status'].every(key => !filters[key] || row[key] === filters[key]);
+  });
+  const average = status => {
+    const values = rows.map(row => minutes(row,status)).filter(Number.isFinite);
+    return values.length ? (values.reduce((a,b) => a+b,0)/values.length).toFixed(1)+' min' : '—';
+  };
+  const choices = {district:districts, category:categories, severity:severities, status:[...new Set(incidents.map(row => row.status))]};
+  return <div className="analytics">
+    <Heading title="Incident analytics" subtitle="Times run from submission to the first recorded action. Dates use Colombo time.">
+      <div className="record-top"><button onClick={() => exportRecords(rows)}>Export CSV</button>
+        <button className="secondary" onClick={() => window.print()}>Print / PDF</button></div>
+    </Heading>
+    <form className="panel filters" onChange={e => setFilters(Object.fromEntries(new FormData(e.currentTarget)))} onSubmit={e => e.preventDefault()}>
+      <label>From<input type="date" name="from" /></label><label>To<input type="date" name="to" /></label>
+      {Object.entries(choices).map(([key,options]) => <label key={key}>{key[0].toUpperCase()+key.slice(1)}
+        <select name={key}><option value="">All</option>{options.map(value => <option key={value}>{value}</option>)}</select></label>)}
+      <button type="reset" className="secondary" onClick={() => setFilters({})}>Clear filters</button>
+    </form>
+    <div className="metrics">{[['Reports',rows.length],['Average verification',average('Verified')],['Average dispatch',average('Response dispatched')]].map(([title,value]) =>
+      <div key={title} className="metric">{title}<strong>{value}</strong></div>)}</div>
+    {!!rows.length && <div className="columns">
+      <Chart title="Disaster categories" rows={rows} group={r => r.category} />
+      <Chart title="Districts" rows={rows} group={r => r.district} />
+      <Chart title="Monthly trend" rows={rows} group={r => localDate(r.created).slice(0,7)} />
+      <Chart title="Current status" rows={rows} group={r => r.status} />
+      <Chart title="Latest assignments by team" rows={rows} group={r => r.team || 'Unassigned'} />
+      <Chart title="Closed cases by team" rows={rows.filter(r => r.status === 'Closed')} group={r => r.team} />
+    </div>}
+    <section className="panel"><h2>Incident records</h2>
+      {!rows.length && <p>No matching reports.</p>}
+      {rows.map(row => <p key={row.id}><a href={'#incident/'+row.id}>{row.reference}</a> · {localDate(row.created)} · {row.district} · {row.category} · {row.status}</p>)}
+    </section></div>;
+}

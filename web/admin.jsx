@@ -9,7 +9,7 @@ export const roleLabels = {
 const sections = {
   users: ['Users and roles', 'Manage civilian, officer, and responder access.'],
   teams: ['Agencies and teams', 'Maintain the directory used for dispatch.'],
-  routing: ['Routing rules', 'Suggest a response team by district and hazard category.'],
+  routing: ['Routing rules', 'Route reports to officers by district and hazard category.'],
   delivery: ['Notification delivery', 'Review publication of in-app alerts.'],
   audit: ['Audit history', 'Review account, routing, and incident changes.'],
 };
@@ -43,6 +43,39 @@ function AdminForm({ action, onSave, button, children, reset = true }) {
   return <form className="admin-form" onSubmit={submit}>{children}<button disabled={pending}>{button}</button></form>;
 }
 
+function StaffForm({ data, onSave }) {
+  const [agency, setAgency] = useState('');
+  const teams = data.teams.filter(team => String(team.agency_id) === agency);
+  async function create(action, payload) {
+    const saved = await onSave(action, payload);
+    if (saved) setAgency('');
+    return saved;
+  }
+  return <section className="panel">
+    <h2>Create staff account</h2>
+    <p className="muted">Officers review reports routed or assigned to their team and dispatch within their agency. Responders acknowledge assignments and report progress.</p>
+    <AdminForm action="staff" onSave={create} button="Create staff account">
+      <div className="admin-grid">
+        <label>Full name<input name="name" required maxLength={100} /></label>
+        <label>Sign-in email<input name="email" type="email" autoComplete="off" required /></label>
+        <label>Staff role<select name="role" required>
+          <option value="officer">Authority officer</option><option value="responder">Emergency responder</option>
+        </select></label>
+        <label>Initial password<input name="password" type="password" autoComplete="new-password" required minLength={12} maxLength={128} placeholder="At least 12 characters" /></label>
+        <label>Agency<select name="agency_id" required value={agency} onChange={e => setAgency(e.target.value)}>
+          <option value="">Select an agency</option>
+          {data.agencies.map(a => <option key={a.id} value={a.id}>{a.name}</option>)}
+        </select></label>
+        <label>Staff team<select key={agency} name="team_id" required defaultValue="">
+          <option value="">Select a team</option>
+          {teams.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}
+        </select></label>
+      </div>
+      {agency && !teams.length && <p><a href="#admin/teams">Add a team for this agency</a></p>}
+    </AdminForm>
+  </section>;
+}
+
 function AccountRow({ user, teams, onSave }) {
   const [role, setRole] = useState(user.role);
   return (
@@ -54,9 +87,9 @@ function AccountRow({ user, teams, onSave }) {
           <label>Role<select name="role" value={role} onChange={event => setRole(event.target.value)}>
             {['civilian', 'officer', 'responder'].map(value => <option key={value} value={value}>{roleLabels[value]}</option>)}
           </select></label>
-          {role === 'responder' && (
-            <label>Response team<select name="team_id" defaultValue={user.team_id ?? ''} required>
-              <option value="">Select a response team</option><TeamOptions teams={teams} />
+          {(role === 'responder' || role === 'officer') && (
+            <label>Response team<select name="team_id" defaultValue={user.team_id ?? ''} required={role === 'responder'}>
+              <option value="">{role === 'officer' ? 'All districts and teams' : 'Select a response team'}</option><TeamOptions teams={teams} />
             </select></label>
           )}
         </AdminForm>}
@@ -96,7 +129,7 @@ function Routing({ data, onSave }) {
   return (
     <div className="columns">
       <section className="panel">
-        <h2>Dispatch suggestions</h2>
+        <h2>Automatic routing</h2>
         {data.rules.length ? <ul className="clean-list">{data.rules.map(rule => (
           <li key={`${rule.district}:${rule.category}`}><strong>{rule.district} · {rule.category}</strong><p>{teams.get(rule.team_id)}</p></li>
         ))}</ul> : <p className="muted">No routing rules have been added.</p>}
@@ -171,12 +204,17 @@ export function Administration({ section, data, account, onRefresh, onFeedback }
     <>
       <a className="back-link" href="#home">← Administration</a>
       <Heading title={detail[0]} subtitle={detail[1]} />
+      {section === 'users' && <><StaffForm data={data} onSave={save} /><h2>Existing accounts</h2></>}
       {section === 'users' && data.accounts.map(user => (
         <AccountRow key={`${user.id}:${user.role}:${user.team_id}`} user={user} teams={data.teams} onSave={save} />
       ))}
       {section === 'teams' && <Teams data={data} onSave={save} />}
       {section === 'routing' && <Routing data={data} onSave={save} />}
       {section === 'delivery' && <EventList events={data.delivery} delivery />}
+      {section === 'delivery' && <section className="panel"><h2>External delivery</h2>
+        {!data.channels.length && <p>No external deliveries requested.</p>}
+        {data.channels.map(row => <p key={row.id}>#{row.id} · {row.channel} · {row.status} · <IncidentTime value={row.updated} /></p>)}
+      </section>}
       {section === 'audit' && <EventList events={data.audit} />}
     </>
   );

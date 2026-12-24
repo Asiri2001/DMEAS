@@ -58,9 +58,13 @@ def password_hash(password, salt):
 def account_credentials(data):
     email = email_address(data.get("email"))
     password = data.get("password")
+    validate_password(password)
+    return email, password
+
+
+def validate_password(password):
     if not isinstance(password, str) or not 12 <= len(password) <= 128 or password.isspace():
         raise ValueError("Use a password with 12 to 128 characters.")
-    return email, password
 
 
 def create_account(db, email, password, role, incident_access=False):

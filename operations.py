@@ -4,16 +4,18 @@ from binascii import Error as Base64Error
 from datetime import datetime, timezone
 import sqlite3
 
+from accounts import account_credentials, create_account
+
 CATEGORIES = ("Flood", "Landslide", "Fire", "Storm", "Industrial accident", "Road emergency", "Other")
 DISTRICTS = (
     "Ampara", "Anuradhapura", "Badulla", "Batticaloa", "Colombo", "Galle", "Gampaha", "Hambantota",
     "Jaffna", "Kalutara", "Kandy", "Kegalle", "Kilinochchi", "Kurunegala", "Mannar", "Matale", "Matara",
     "Monaragala", "Mullaitivu", "Nuwara Eliya", "Polonnaruwa", "Puttalam", "Ratnapura", "Trincomalee", "Vavuniya",
 )
-MAX_PHOTO_SIZE = 2 * 1024 * 1024
+MAX_PHOTO_SIZE = 10 * 1024 * 1024
 MAX_PHOTOS = 2
 MAX_REPORT_BODY = MAX_PHOTOS * (4 * ((MAX_PHOTO_SIZE + 2) // 3)) + 8192
-ADMIN_ACTIONS = {"agencies", "teams", "routing", "accounts"}
+ADMIN_ACTIONS = {"staff", "agencies", "teams", "routing", "accounts"}
 
 OPERATION_SCHEMA = """
 CREATE TABLE IF NOT EXISTS agencies (
@@ -74,14 +76,39 @@ def team_directory(db):
     )
 
 
-def team_catalog(db):
-    return {
+AGENCIES = (
+    "Sri Lanka Police", "Municipal Fire & Rescue Services", "1990 Suwa Seriya",
+    "Government and District Hospitals", "Disaster Management Centre (DMC)",
+    "Sri Lanka Army", "Sri Lanka Navy", "Sri Lanka Air Force",
+    "National Building Research Organisation (NBRO)", "Sri Lanka Red Cross Society",
+    "Department of Meteorology",
+)
+
+
+def seed_agencies(db):
+    for name in AGENCIES:
+        added = db.execute("INSERT OR IGNORE INTO agencies(name) VALUES (?)", (name,))
+        if added.rowcount:
+            db.execute("INSERT INTO teams(agency_id,name) VALUES (?,?)",
+                       (added.lastrowid, "Operations"))
+
+
+def team_catalog(db, team_id=None):
+    data = {
         "teams": [dict(row) for row in team_directory(db)],
         "rules": [dict(row) for row in db.execute(
             "SELECT district, category, team_id FROM routing_rules ORDER BY district, category"
         )],
         "districts": DISTRICTS,
     }
+
+
+    if team_id is not None:
+        agency = db.execute("SELECT agency_id FROM teams WHERE id=?", (team_id,)).fetchone()
+        data["teams"] = [t for t in data["teams"] if agency and t["agency_id"] == agency[0]]
+        allowed = {t["id"] for t in data["teams"]}
+        data["rules"] = [r for r in data["rules"] if r["team_id"] in allowed]
+    return data
 
 
 def admin_overview(db):
@@ -94,6 +121,8 @@ def admin_overview(db):
         "SELECT audit_events.id, accounts.email, action, target, created FROM audit_events "
         "JOIN accounts ON accounts.id=audit_events.actor_id ORDER BY audit_events.id DESC LIMIT 100"
     )]
+    data["channels"] = [dict(row) for row in db.execute(
+        "SELECT id,channel,status,updated FROM deliveries ORDER BY id DESC LIMIT 100")]
     data["delivery"] = [dict(row) for row in db.execute(
         "SELECT notification_events.id, incident_id, incidents.created AS incident_created, "
         "event, notification_events.created FROM notification_events "
@@ -118,7 +147,7 @@ def change_account(db, data, actor):
     if target["role"] == "admin":
         return 403, {"error": "Administrator accounts are managed from the local terminal."}
     role = lookup_choice(data, "role", ("civilian", "officer", "responder"))
-    team = positive_id(data, "team_id") if role == "responder" else None
+    team = positive_id(data, "team_id") if role == "responder" or (role=="officer" and data.get("team_id")) else None
     if team is not None and db.execute("SELECT 1 FROM teams WHERE id=?", (team,)).fetchone() is None:
         raise ValueError("Select an existing response team.")
     if (role, team) != (target["role"], target["team_id"]):
@@ -129,6 +158,21 @@ def change_account(db, data, actor):
 
 
 def admin_action(db, action, data, actor):
+    if action == "staff":
+        role = lookup_choice(data, "role", ("officer", "responder"))
+        name = required(data, "name", 100)
+        email, password = account_credentials(data)
+        team = positive_id(data, "team_id")
+        agency = positive_id(data, "agency_id")
+        if not db.execute("SELECT 1 FROM teams WHERE id=? AND agency_id=?", (team, agency)).fetchone():
+            raise ValueError("Select a team belonging to this agency.")
+        user = create_account(db, email, password, role)
+        if not user:
+            return 409, {"error": "This email already has an account."}
+        db.execute("UPDATE accounts SET team_id=? WHERE id=?", (team, user["id"]))
+        db.execute("INSERT INTO profiles(account_id,name) VALUES (?,?)", (user["id"], name))
+        record_audit(db, actor, "Staff account created", f"{email} · {role} · team {team}")
+        return 201, {"message": f"Created {role} account for {email}."}
     if action == "accounts":
         return change_account(db, data, actor)
     if action == "routing":
@@ -142,6 +186,8 @@ def admin_action(db, action, data, actor):
             "ON CONFLICT(district, category) DO UPDATE SET team_id=excluded.team_id",
             (district, category, team),
         )
+        db.execute("UPDATE incidents SET route_team=? WHERE district=? AND category=? AND status='Pending verification'",
+                   (team,district,category))
         record_audit(db, actor, "Routing rule saved", f"{district} · {category}")
         return 200, {"message": "Routing rule saved."}
     name = required(data, "name", 100)
@@ -164,28 +210,32 @@ def admin_action(db, action, data, actor):
 def photos_from(data):
     photos = data.get("photos", [])
     if not isinstance(photos, list) or len(photos) > MAX_PHOTOS:
-        raise ValueError("Attach up to two photos.")
+        raise ValueError("Attach up to two media files.")
     result = []
     for photo in photos:
         if not isinstance(photo, dict):
-            raise ValueError("Choose JPEG, PNG, or WebP photos.")
+            raise ValueError("Choose JPEG, PNG, WebP, MP4 or WebM files.")
         name = required(photo, "name", 160)
         encoded = photo.get("content")
         if not isinstance(encoded, str) or len(encoded) > 4 * ((MAX_PHOTO_SIZE + 2) // 3):
-            raise ValueError("Each photo must be 2 MB or smaller.")
+            raise ValueError("Each file must be 10 MB or smaller.")
         try:
             content = b64decode(encoded, validate=True)
         except (Base64Error, ValueError):
             raise ValueError("Choose a valid photo file.") from None
         if not 0 < len(content) <= MAX_PHOTO_SIZE:
-            raise ValueError("Each photo must be 2 MB or smaller.")
-        if content.startswith(b"\xff\xd8\xff"):
+            raise ValueError("Each file must be 10 MB or smaller.")
+        if content[4:8] == b"ftyp" and content[8:12] in (b"isom", b"mp41", b"mp42", b"avc1", b"iso2", b"M4V "):
+            mime = "video/mp4"
+        elif content.startswith(bytes.fromhex("1a45dfa3")) and b"webm" in content[:128]:
+            mime = "video/webm"
+        elif content.startswith(b"\xff\xd8\xff"):
             mime = "image/jpeg"
         elif content.startswith(b"\x89PNG\r\n\x1a\n"):
             mime = "image/png"
         elif content.startswith(b"RIFF") and content[8:12] == b"WEBP":
             mime = "image/webp"
         else:
-            raise ValueError("Choose JPEG, PNG, or WebP photos.")
+            raise ValueError("Choose JPEG, PNG, WebP, MP4 or WebM files.")
         result.append((name, mime, content))
     return result

@@ -1,5 +1,7 @@
-"""Local DMEAS coursework prototype."""
+"""DMEAS incident and alert service."""
 import argparse
+import services
+import operations
 from contextlib import closing
 from getpass import getpass
 from http import HTTPStatus
@@ -50,10 +52,11 @@ def reference(incident):
 
 
 def initialize(db):
-    db.executescript(OPERATION_SCHEMA + ACCOUNT_SCHEMA + SCHEMA)
+    db.executescript(OPERATION_SCHEMA + ACCOUNT_SCHEMA + SCHEMA + services.SCHEMA)
     with db:
         db.execute("BEGIN IMMEDIATE")
         migrate_accounts(db)
+        operations.seed_agencies(db)
         columns = {column[1] for column in db.execute("PRAGMA table_info(incidents)")}
         for name, declaration in {
             "owner_id": "INTEGER REFERENCES accounts(id)", "district": "TEXT", "affected_area": "TEXT",
@@ -62,57 +65,61 @@ def initialize(db):
         }.items():
             if name not in columns:
                 db.execute(f"ALTER TABLE incidents ADD COLUMN {name} {declaration}")
+        services.migrate(db)
         db.execute("CREATE INDEX IF NOT EXISTS incidents_by_owner ON incidents (owner_id)")
         db.execute("CREATE INDEX IF NOT EXISTS incidents_by_team ON incidents (assigned_team_id)")
-
-
-def incident_scope(account):
-    role = account["role"]
-    if role == "officer" or (role == "admin" and account["incident_access"]):
-        return "1=1", ()
-    if role == "civilian":
-        return "owner_id=?", (account["id"],)
-    return "assigned_team_id=?", (account["team_id"] if role == "responder" else None,)
 
 
 def public_alerts(db):
     alerts = []
     for row in db.execute(
-        "SELECT id, category, severity, status, safety, created, affected_area, public_lat, public_lng FROM incidents "
+        "SELECT id, category, severity, status, safety, created, district, published, radius, affected_area, public_lat, public_lng FROM incidents "
         "WHERE status IN ('Verified', 'Response dispatched', 'Under control') "
         "AND safety IS NOT NULL ORDER BY id DESC"
     ):
         item = {key: row[key] for key in ("id", "category", "severity", "status", "safety", "affected_area",
-                                          "public_lat", "public_lng")}
+                                          "public_lat", "public_lng", "district", "radius", "published")}
         item["reference"] = reference(row)
+        item["published"] = item["published"] or row["created"]
         alerts.append(item)
     return alerts
 
 
 def incident_list(db, account):
-    scope, params = incident_scope(account)
+    scope, params = services.scope(account)
     items = []
     for row in db.execute(f"SELECT * FROM incidents WHERE {scope} ORDER BY id DESC", params):
         item = dict(row)
         del item["owner_id"]
         item["reference"] = reference(item)
-        history_sql = "SELECT status, note, created FROM history WHERE incident_id=?"
+        history_sql = """SELECT status,note,created,actor_id,
+            (SELECT name FROM profiles WHERE account_id=actor_id) AS actor_name
+            FROM history WHERE incident_id=?"""
+        if account["role"] in ("officer", "responder"):
+            item["messages"] = services.rows(db, """SELECT m.id,m.created,m.body,
+                coalesce(p.name,a.email) AS sender FROM messages m JOIN accounts a ON a.id=m.sender
+                LEFT JOIN profiles p ON p.account_id=m.sender WHERE incident_id=? ORDER BY m.id""", (item["id"],))
         if account["role"] == "civilian":
             item.pop("dispatch_instructions")
             item.pop("assigned_team_id")
             item.pop("acknowledged_at")
             history_sql += " AND status NOT IN ('Assignment acknowledged', 'Progress update')"
         item["history"] = [dict(event) for event in db.execute(history_sql + " ORDER BY id", (item["id"],))]
+        for entry in item["history"]:
+            actor = entry.pop("actor_id")
+            name = entry.pop("actor_name")
+            if actor and account['role'] != 'civilian':
+                entry['actor'] = f'{name} (#{actor})' if name else f'User #{actor}'
         item["evidence"] = [dict(photo) for photo in db.execute(
-            "SELECT id, name FROM evidence WHERE incident_id=? ORDER BY id", (item["id"],),
+            "SELECT id, name, mime FROM evidence WHERE incident_id=? ORDER BY id", (item["id"],),
         )]
         items.append(item)
     return items
 
 
-def record_history(db, incident, status, note, created=None):
-    db.execute("INSERT INTO history (incident_id,status,note,created) VALUES (?,?,?,?)",
-               (incident, status, note, created or now()))
+def record_history(db, incident, status, note, created=None, actor=None):
+    db.execute("INSERT INTO history (incident_id,status,note,created,actor_id) VALUES (?,?,?,?,?)",
+               (incident, status, note, created or now(), actor))
 
 
 def position(data):
@@ -139,7 +146,7 @@ class Request:
     def send_data(self, status, data, mime="application/json", cookie=None):
         payload = json.dumps(data).encode() if mime == "application/json" else data
         headers = [
-            ("Content-Type", mime if mime.startswith("image/") else f"{mime}; charset=utf-8"),
+            ("Content-Type", mime if mime.startswith(("image/", "video/")) else f"{mime}; charset=utf-8"),
             ("X-Content-Type-Options", "nosniff"),
             ("Content-Length", str(len(payload))),
             ("Cache-Control", "no-store"),
@@ -168,6 +175,9 @@ class Request:
 
     def do_GET(self):
         path = self.path
+        if path == "/push.js":
+            self.send_data(200, (FRONTEND / "push.js").read_bytes(), "text/javascript")
+            return
         if path == "/":
             try:
                 page = (FRONTEND / "index.html").read_bytes()
@@ -186,11 +196,14 @@ class Request:
             self.send_data(200, data, ASSET_TYPES[asset[1]])
             return
         photo = re.fullmatch(r"/api/evidence/([0-9]{1,18})", path)
-        if path not in {"/api/incidents", "/api/session", "/api/alerts", "/api/teams", "/api/admin", "/api/options"} and not photo:
+        if path not in {"/api/incidents", "/api/session", "/api/alerts", "/api/teams", "/api/admin", "/api/options"} and not photo and path not in services.GET:
             self.send_data(404, {"error": "Page not found."})
             return
         with closing(sqlite3.connect(self.database)) as db:
             db.row_factory = sqlite3.Row
+            if path == "/api/community":
+                self.send_data(200, services.community(db))
+                return
             if path == "/api/alerts":
                 self.send_data(200, public_alerts(db))
                 return
@@ -202,6 +215,8 @@ class Request:
                 self.send_data(200, {"account": account})
             elif account is None:
                 self.send_data(401, {"error": "Sign in to view reports."})
+            elif path == "/api/me":
+                self.send_data(200, services.personal(db,account))
             elif path == "/api/admin":
                 if account["role"] == "admin":
                     self.send_data(200, admin_overview(db))
@@ -209,13 +224,13 @@ class Request:
                     self.send_data(403, {"error": "Administrator access is required."})
             elif path == "/api/teams":
                 if account["role"] == "officer":
-                    self.send_data(200, team_catalog(db))
+                    self.send_data(200, team_catalog(db, account["team_id"]))
                 else:
                     self.send_data(403, {"error": "Authority officer access is required."})
             elif account["role"] == "admin" and not account["incident_access"]:
                 self.send_data(403, {"error": "Incident-view permission is required."})
             elif photo:
-                scope, params = incident_scope(account)
+                scope, params = services.scope(account)
                 row = db.execute(
                     f"SELECT mime, content FROM evidence WHERE id=? AND incident_id IN "
                     f"(SELECT id FROM incidents WHERE {scope})", (int(photo[1]), *params),
@@ -231,7 +246,7 @@ class Request:
         path = self.path
         match = re.fullmatch(r"/api/incidents/([0-9]{1,18})/(verify|reject|dispatch|reassign|control|close|acknowledge|progress)", path)
         admin = path.removeprefix("/api/admin/") if path.startswith("/api/admin/") else None
-        if path != "/api/incidents" and path not in AUTH_ROUTES and not match and admin not in ADMIN_ACTIONS:
+        if path != "/api/incidents" and path not in AUTH_ROUTES and not match and admin not in ADMIN_ACTIONS and path not in services.POST:
             self.send_data(404, {"error": "Action not found."})
             return
         content_type = self.environ.get("CONTENT_TYPE", "").partition(";")[0].strip().lower()
@@ -259,7 +274,9 @@ class Request:
                 else:
                     db.execute("BEGIN IMMEDIATE")
                     account = session_account(db, token)
-                    if admin is not None:
+                    if path in services.POST:
+                        status, result = services.action(db, path, data, account, expected_origin, position)
+                    elif admin is not None:
                         if account and account["role"] == "admin":
                             status, result = admin_action(db, admin, data, account)
                         else:
@@ -298,11 +315,12 @@ class Request:
             if account["role"] != "officer":
                 return 403, {"error": "Only authority officers can take this action."}
             return self.update_incident(db, int(match[1]), action, data, account)
-        if account["role"] != "civilian":
+        if account["role"] not in ("civilian", "officer"):
             return 403, {"error": "Use a civilian account to submit a report."}
-        return 201, self.create_incident(db, data, account["id"])
+        return 201, self.create_incident(db, data, account)
 
-    def create_incident(self, db, data, owner):
+    def create_incident(self, db, data, account):
+        owner = account["id"]
         title = required(data, "title", 100)
         category = required(data, "category")
         severity = required(data, "severity")
@@ -320,11 +338,18 @@ class Request:
         ).lastrowid
         db.executemany("INSERT INTO evidence (incident_id,name,mime,content) VALUES (?,?,?,?)",
                        ((incident, *photo) for photo in photos))
-        record_history(db, incident, status, "Report received.", created)
-        return {"id": incident, "reference": reference({"id": incident, "created": created})}
+        route = db.execute("SELECT team_id FROM routing_rules WHERE district=? AND category=?", (district,category)).fetchone()
+        route_team = route[0] if route else account.get("team_id")
+        db.execute("UPDATE incidents SET route_team=? WHERE id=?", (route_team,incident))
+        record_history(db, incident, status, "Report received.", created, owner)
+        record_audit(db, account, "Report submitted", str(incident))
+        services.staff(db,incident,owner,f"Report #{incident} awaiting verification · {district or location}")
+        return {"id": incident, "reference": reference({"id": incident, "created": created}),
+                "forwarded": bool(account.get("team_id") and route_team != account["team_id"])}
 
     def update_incident(self, db, incident, action, data, account):
-        row = db.execute("SELECT status, district, created FROM incidents WHERE id=?", (incident,)).fetchone()
+        where, args = services.scope(account)
+        row = db.execute(f"SELECT * FROM incidents WHERE id=? AND {where}", (incident,*args)).fetchone()
         if row is None:
             return 404, {"error": "Incident not found."}
         status = NEXT.get((row["status"], action))
@@ -339,14 +364,27 @@ class Request:
             latitude, longitude = position(data)
             if latitude is not None and not area:
                 raise ValueError("Enter the affected area before publishing a map pin.")
-            db.execute("UPDATE incidents SET safety=?, affected_area=?, public_lat=?, public_lng=? WHERE id=?",
-                       (note, area, latitude, longitude, incident))
+            try:
+                radius = float(data.get("radius") or 0)
+            except (ValueError, TypeError, OverflowError):
+                raise ValueError("Enter a valid affected radius.") from None
+            if not 0 <= radius <= 100 or (radius and latitude is None):
+                raise ValueError('Use a public pin for an affected radius up to 100 km.')
+            district = lookup_choice(data, 'district', DISTRICTS) if data.get('district') else row['district']
+            db.execute("""UPDATE incidents SET safety=?, affected_area=?, public_lat=?, public_lng=?,
+                        published=?, radius=?, district=? WHERE id=?""",
+                       (note, area, latitude, longitude, now(),radius,district,incident))
+            services.broadcast(db,district,f"{row['severity']} {row['category']} · {area} · {note}",row['owner_id'])
             db.execute("INSERT INTO notification_events (incident_id,event,created) VALUES (?,?,?)",
                        (incident, "Published in-app alert", now()))
         elif action in {"dispatch", "reassign"}:
             team_id = positive_id(data, "team_id") if "team_id" in data or action == "reassign" else None
+            if account["team_id"] and team_id not in {
+                t["id"] for t in team_catalog(db, account["team_id"])["teams"]
+            }:
+                return 403, {"error": "Dispatch requires a team in your agency."}
             if team_id is not None:
-                team = db.execute("SELECT name FROM teams WHERE id=?", (team_id,)).fetchone()
+                team = db.execute("SELECT a.name || ' · ' || t.name AS name FROM teams t JOIN agencies a ON t.agency_id=a.id WHERE t.id=?", (team_id,)).fetchone()
                 if team is None:
                     raise ValueError("Select an existing response team.")
             team_name = team["name"] if team_id is not None else required(data, "team", 1000)
@@ -359,7 +397,13 @@ class Request:
         else:
             note = required(data, ACTIONS[action], 1000)
         db.execute("UPDATE incidents SET status=? WHERE id=?", (status, incident))
-        record_history(db, incident, history_status, note)
+        record_history(db, incident, history_status, note, actor=account["id"])
+        body = f"{reference(row)} · {history_status}"
+        if action == 'verify':
+            body += f" · {area} · {note}"
+        services.notify(db,row['owner_id'],body,incident)
+        if action in ('dispatch','reassign'):
+            services.staff(db,incident,account['id'],body)
         record_audit(db, account, history_status, reference({"id": incident, "created": row["created"]}))
         return 200, {"id": incident, "status": status}
 
@@ -375,12 +419,12 @@ class Request:
         if action == "acknowledge":
             if row["acknowledged_at"] is None:
                 db.execute("UPDATE incidents SET acknowledged_at=? WHERE id=?", (now(), incident))
-                record_history(db, incident, "Assignment acknowledged", "Response team acknowledged the assignment.")
+                record_history(db, incident, "Assignment acknowledged", "Response team acknowledged the assignment.", actor=account["id"])
                 record_audit(db, account, "Assignment acknowledged", reference({"id": incident, "created": row["created"]}))
             return 200, {"message": "Assignment acknowledged."}
         if row["acknowledged_at"] is None:
             return 409, {"error": "Acknowledge the assignment before logging progress."}
-        record_history(db, incident, "Progress update", required(data, "note", 1000))
+        record_history(db, incident, "Progress update", required(data, "note", 1000), actor=account["id"])
         record_audit(db, account, "Response progress logged", reference({"id": incident, "created": row["created"]}))
         return 200, {"message": "Progress update recorded."}
 
@@ -430,7 +474,7 @@ def main():
             print(f"{label} account created for {email}.")
             return
     with make_server("127.0.0.1", args.port, application, server_class=LocalServer) as server:
-        print(f"DMEAS prototype running at http://127.0.0.1:{args.port}", flush=True)
+        print(f"DMEAS running at http://127.0.0.1:{args.port}", flush=True)
         server.serve_forever()
 
 

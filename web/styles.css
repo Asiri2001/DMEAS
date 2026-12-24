@@ -393,3 +393,29 @@ tbody tr:nth-child(even) { background: #f7fafc; }
 .map-sidebar h2 { display: flex; align-items: center; justify-content: space-between; }
 .map-count { border-radius: 12px; background: #e7f1fa; color: #075ca8; padding: 2px 9px; font-size: 13px; }
 .brand span svg { width: 24px; height: 24px; }
+
+form .check-row { display: flex; align-items: center; gap: 9px; }
+.check-row input { width: 17px; height: 17px; accent-color: var(--blue); }
+.chart-bar { display: grid; grid-template-columns: 40% 1fr 40px; gap: 10px; align-items: center; margin: 12px 0; overflow-wrap: anywhere; }
+.chart-bar meter { width: 100%; height: 18px; }
+.chart-bar meter::-webkit-meter-optimum-value { background: var(--blue); }
+.analytics .columns { margin-bottom: 18px; }
+.analytics .filters { grid-template-columns: repeat(auto-fit,minmax(min(100%,145px),1fr)); }
+.panel form + form { margin-top: 12px; }
+.panel, .record, .map-sidebar { min-width: 0; overflow-wrap: anywhere; }
+.evidence-grid video { width: 100%; max-height: 320px; }
+.pin-picker { height: 250px; isolation: isolate; border: 1px solid var(--line); border-radius: 8px; }
+.facility-icon { background: white; border: 2px solid currentColor; border-radius: 6px; color: #075ca8; text-align:center; font: bold 15px/20px system-ui; }
+.facility-icon.shelter { color: #137257; border-radius: 50%; }
+@media print {
+  aside, .topbar, button, .analytics .filters, #feedback { display: none !important; }
+  #root { display: block; }
+  main { padding: 0; }
+  .analytics .panel { break-inside: avoid; }
+}
+.selected-point { background: #075ca8; border: 3px solid white; border-radius: 50%; box-shadow: 0 0 0 2px #075ca8; }
+
+.unit-label { color: #20517b; border-left: 3px solid #1265ad; padding-left: 12px; font-weight: 600; overflow-wrap: anywhere; }
+.admin-form label, .account-row .admin-form { min-width: 0; max-width: 100%; }
+.admin-form select { max-width: 100%; text-overflow: ellipsis; }
+.account-row .admin-form select[name=team_id] { width: min(100%, 320px); }

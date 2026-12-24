@@ -48,3 +48,4 @@ export const signOut = () => post('/api/logout', {});
 export const submitIncident = report => post(endpoint, report);
 export const applyIncidentAction = (id, action, data) => post(`${endpoint}/${id}/${action}`, data);
 export const saveAdministration = (action, data) => post(`/api/admin/${action}`, data);
+export { post, request };

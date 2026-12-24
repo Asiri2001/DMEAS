@@ -1,0 +1,327 @@
+"""Profile, geographic routing, internal communications and notification outbox."""
+
+import json
+import os
+import re
+import secrets
+from datetime import datetime, timedelta, timezone
+from hashlib import sha256
+
+from accounts import authenticate, email_address, password_hash, validate_password
+from operations import (
+    DISTRICTS,
+    lookup_choice,
+    now,
+    positive_id,
+    record_audit,
+    required,
+)
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS profiles(
+ account_id INTEGER PRIMARY KEY REFERENCES accounts(id), name TEXT, mobile TEXT, district TEXT,
+ mail INTEGER DEFAULT 0, sms INTEGER DEFAULT 0, push INTEGER DEFAULT 0, subscription TEXT);
+CREATE TABLE IF NOT EXISTS resets(
+ account_id INTEGER PRIMARY KEY REFERENCES accounts(id), digest TEXT UNIQUE, issued TEXT);
+CREATE TABLE IF NOT EXISTS messages(
+ id INTEGER PRIMARY KEY, incident_id INTEGER REFERENCES incidents(id), sender INTEGER REFERENCES accounts(id),
+ body TEXT, created TEXT);
+CREATE TABLE IF NOT EXISTS announcements(
+ id INTEGER PRIMARY KEY, sender INTEGER REFERENCES accounts(id), district TEXT, body TEXT, created TEXT, withdrawn TEXT);
+CREATE TABLE IF NOT EXISTS facilities(
+ id INTEGER PRIMARY KEY, name TEXT, kind TEXT, district TEXT, lat REAL, lng REAL, active INTEGER DEFAULT 1);
+CREATE TABLE IF NOT EXISTS notices(
+ id INTEGER PRIMARY KEY, recipient INTEGER REFERENCES accounts(id), body TEXT, incident_id INTEGER,
+ created TEXT, seen INTEGER DEFAULT 0);
+CREATE INDEX IF NOT EXISTS inbox ON notices(recipient,id);
+CREATE TABLE IF NOT EXISTS deliveries(
+ id INTEGER PRIMARY KEY, notice_id INTEGER REFERENCES notices(id), channel TEXT, status TEXT, updated TEXT,
+ UNIQUE(notice_id,channel));
+CREATE INDEX IF NOT EXISTS delivery_queue ON deliveries(status,id);
+"""
+POST = {
+    "/api/" + name
+    for name in (
+        "profile",
+        "password",
+        "forgot",
+        "reset",
+        "read",
+        "announce",
+        "withdraw",
+        "facility",
+        "remove-facility",
+        "message",
+        "share",
+    )
+}
+GET = {"/api/community", "/api/me"}
+
+
+def migrate(db):
+    for table, fields in {
+        "history": {"actor_id": "INTEGER REFERENCES accounts(id)"},
+        "incidents": {"route_team": "INTEGER REFERENCES teams(id)", "radius": "REAL", "published": "TEXT"},
+    }.items():
+        columns = {row[1] for row in db.execute(f"PRAGMA table_info({table})")}
+        for field, declaration in fields.items():
+            if field not in columns:
+                db.execute(f"ALTER TABLE {table} ADD COLUMN {field} {declaration}")
+    db.execute("""UPDATE incidents SET published=(SELECT min(created) FROM history
+                  WHERE incident_id=incidents.id AND status='Verified')
+                  WHERE published IS NULL AND safety IS NOT NULL""")
+    db.execute("""UPDATE incidents SET route_team=(SELECT team_id FROM routing_rules r
+        WHERE r.district=incidents.district AND r.category=incidents.category)
+        WHERE status='Pending verification' AND route_team IS NULL""")
+
+
+def scope(account):
+    if account["role"] == "officer":
+        if account["team_id"]:
+            return "(route_team=? OR assigned_team_id=?)", (account["team_id"], account["team_id"])
+        return "1=1", ()
+    if account["role"] == "admin" and account["incident_access"]:
+        return "1=1", ()
+    if account["role"] == "civilian":
+        return "owner_id=?", (account["id"],)
+    return "assigned_team_id=?", (account["team_id"] if account["role"] == "responder" else None,)
+
+
+def rows(db, sql, params=()):
+    return [dict(row) for row in db.execute(sql, params)]
+
+
+def community(db):
+    return {
+        "facilities": rows(db, "SELECT * FROM facilities WHERE active=1 ORDER BY name"),
+        "announcements": rows(
+            db,
+            "SELECT id,district,body,created FROM announcements WHERE withdrawn IS NULL ORDER BY id DESC",
+        ),
+    }
+
+
+def personal(db, account):
+    uid = account["id"]
+    profile = db.execute(
+        "SELECT name,mobile,district,mail,sms,push FROM profiles WHERE account_id=?", (uid,)
+    ).fetchone()
+    return {
+        "unit": next(iter(rows(db, """SELECT a.name AS agency,t.name AS team FROM teams t
+            JOIN agencies a ON a.id=t.agency_id WHERE t.id=?""", (account["team_id"],))), None),
+        "profile": dict(profile) if profile else {},
+        "notices": rows(db, "SELECT * FROM notices WHERE recipient=? ORDER BY id DESC LIMIT 100", (uid,)),
+        "pushKey": os.getenv("DMEAS_VAPID_PUBLIC", ""),
+        "channels": {key: configured(key) for key in ("mail", "sms", "push")},
+    }
+
+
+def configured(channel):
+    keys = {
+        "mail": ["SMTP_HOST", "SMTP_FROM"],
+        "sms": ["TWILIO_SID", "TWILIO_TOKEN", "TWILIO_FROM"],
+        "push": ["VAPID_PUBLIC", "VAPID_PRIVATE", "VAPID_EMAIL"],
+    }
+    return all(os.getenv("DMEAS_" + key) for key in keys[channel])
+
+
+def notify(db, uid, body, incident=None):
+    if not uid:
+        return
+    key = db.execute(
+        "INSERT INTO notices(recipient,body,incident_id,created) VALUES(?,?,?,?)",
+        (uid, body, incident, now()),
+    ).lastrowid
+    profile = db.execute("SELECT * FROM profiles WHERE account_id=?", (uid,)).fetchone()
+    if profile:
+        for channel in ("mail", "sms", "push"):
+            if profile[channel]:
+                state = "Queued" if configured(channel) else "Unconfigured"
+                db.execute(
+                    "INSERT INTO deliveries(notice_id,channel,status,updated) VALUES(?,?,?,?)",
+                    (key, channel, state, now()),
+                )
+
+
+def broadcast(db, district, body, exclude=None):
+    for row in db.execute(
+        """SELECT account_id FROM profiles JOIN accounts ON accounts.id=account_id
+        WHERE role='civilian' AND district=?""",
+        (district,),
+    ):
+        if row[0] != exclude:
+            notify(db, row[0], body)
+
+
+def staff(db, incident, sender, body):
+    recipients = db.execute(
+        """SELECT a.id FROM accounts a JOIN incidents i ON i.id=?
+        WHERE a.id<>? AND ((a.role='officer' AND (a.team_id IS NULL OR a.team_id=i.route_team
+        OR a.team_id=i.assigned_team_id)) OR (a.role='responder' AND a.team_id=i.assigned_team_id))""",
+        (incident, sender),
+    )
+    for row in recipients:
+        notify(db, row[0], body, incident)
+
+
+def set_password(db, uid, password):
+    validate_password(password)
+    salt = secrets.token_bytes(16)
+    db.execute(
+        "UPDATE accounts SET salt=?,password_hash=? WHERE id=?", (salt, password_hash(password, salt), uid)
+    )
+    db.execute("DELETE FROM sessions WHERE account_id=?", (uid,))
+    db.execute("DELETE FROM resets WHERE account_id=?", (uid,))
+    record_audit(db, {"id": uid}, "Password changed", "Account")
+
+
+def recovery(db, path, data, origin):
+    if path == "/api/forgot":
+        if not configured("mail"):
+            return 503, {"error": "Email recovery is unavailable. Contact the administrator."}
+        email = email_address(data.get("email"))
+        row = db.execute("SELECT id FROM accounts WHERE email=?", (email,)).fetchone()
+        if row:
+            uid = row[0]
+            cutoff = (datetime.now(timezone.utc) - timedelta(minutes=2)).isoformat()
+            if not db.execute(
+                "SELECT 1 FROM resets WHERE account_id=? AND issued>?", (uid, cutoff)
+            ).fetchone():
+                from delivery import send_mail
+
+                token = secrets.token_urlsafe(32)
+                digest = sha256(token.encode()).hexdigest()
+                db.execute("INSERT OR REPLACE INTO resets VALUES(?,?,?)", (uid, digest, now()))
+                # Release the SQLite writer lock before waiting on SMTP.
+                db.commit()
+                try:
+                    send_mail(
+                        email,
+                        f"Use this link within 20 minutes to reset your password: {origin}/#reset/{token}",
+                    )
+                except (OSError, ValueError, KeyError):
+                    db.execute("DELETE FROM resets WHERE account_id=? AND digest=?", (uid, digest))
+                    record_audit(db, {"id": uid}, "Recovery email failed", "Account")
+        return 200, {"message": "If the address is registered, check your email for a reset link."}
+    digest = sha256(required(data, "token").encode()).hexdigest()
+    cutoff = (datetime.now(timezone.utc) - timedelta(minutes=20)).isoformat()
+    row = db.execute(
+        "SELECT account_id FROM resets WHERE digest=? AND issued>?", (digest, cutoff)
+    ).fetchone()
+    if not row:
+        raise ValueError("Invalid or expired recovery link.")
+    set_password(db, row[0], data.get("password"))
+    return 200, {"message": "Password updated. Sign in again."}
+
+
+def save_profile(db, uid, data):
+    name = required(data, "name", 100)
+    district = lookup_choice(data, "district", DISTRICTS)
+    mobile = re.sub(r"[ -]", "", str(data.get("mobile", "")))
+    if mobile.startswith("07"):
+        mobile = "+94" + mobile[1:]
+    if (mobile or data.get("sms")) and not re.fullmatch(r"\+947\d{8}", mobile):
+        raise ValueError("Enter a Sri Lankan mobile number.")
+    subscription = data.get("subscription")
+    if subscription:
+        endpoint = subscription.get("endpoint") if isinstance(subscription, dict) else None
+        if not isinstance(endpoint, str) or not re.fullmatch(
+            r"https://(?:fcm\.googleapis\.com|updates\.push\.services\.mozilla\.com|web\.push\.apple\.com|[a-z0-9.-]+\.notify\.windows\.com)/[A-Za-z0-9_.:~/?=&%-]+",
+            endpoint,
+        ):
+            raise ValueError("Unsupported browser push service.")
+        db.execute(
+            "UPDATE profiles SET push=0, subscription=NULL WHERE subscription=?",
+            (json.dumps(subscription, sort_keys=True),),
+        )
+    if data.get("push") and not subscription:
+        raise ValueError("Enable push on this browser first.")
+    db.execute(
+        """INSERT OR REPLACE INTO profiles(account_id,name,mobile,district,mail,sms,push,subscription)
+                  VALUES(?,?,?,?,?,?,?,?)""",
+        (
+            uid,
+            name,
+            mobile,
+            district,
+            bool(data.get("mail")),
+            bool(data.get("sms")),
+            bool(data.get("push")),
+            json.dumps(subscription, sort_keys=True) if subscription else None,
+        ),
+    )
+
+
+def action(db, path, data, account, origin, position):
+    if path in ("/api/forgot", "/api/reset"):
+        return recovery(db, path, data, origin)
+    if not account:
+        return 401, {"error": "Sign in first."}
+    uid, role = account["id"], account["role"]
+    denied = 403, {"error": "You do not have permission for this action."}
+    if path == "/api/profile":
+        save_profile(db, uid, data)
+        record_audit(db, account, "Profile updated", "Account")
+    elif path == "/api/password":
+        if not authenticate(db, {"email": account["email"], "password": data.get("current")}):
+            raise ValueError("Current password is incorrect.")
+        set_password(db, uid, data.get("password"))
+    elif path == "/api/read":
+        db.execute("UPDATE notices SET seen=1 WHERE recipient=? AND id<=?", (uid, positive_id(data, "id")))
+    elif path in ("/api/announce", "/api/withdraw"):
+        if role != "officer" or account["team_id"]:
+            return denied
+        if path == "/api/withdraw":
+            key = positive_id(data, "id")
+            db.execute(
+                "UPDATE announcements SET withdrawn=? WHERE id=? AND withdrawn IS NULL", (now(), key)
+            )
+            record_audit(db, account, "Announcement withdrawn", str(key))
+        else:
+            district = lookup_choice(data, "district", DISTRICTS)
+            body = required(data, "body", 1000)
+            db.execute(
+                "INSERT INTO announcements(sender,district,body,created) VALUES(?,?,?,?)",
+                (uid, district, body, now()),
+            )
+            broadcast(db, district, f"{district} · {body}")
+            record_audit(db, account, "Announcement published", district)
+    elif path in ("/api/facility", "/api/remove-facility"):
+        if role != "admin":
+            return denied
+        if path == "/api/remove-facility":
+            key = positive_id(data, "id")
+            db.execute("UPDATE facilities SET active=0 WHERE id=?", (key,))
+            record_audit(db, account, "Facility removed", str(key))
+        else:
+            lat, lng = position(data)
+            if lat is None:
+                raise ValueError("Select the confirmed location.")
+            name = required(data, "name")
+            kind = lookup_choice(data, "kind", ("Hospital", "Shelter"))
+            district = lookup_choice(data, "district", DISTRICTS)
+            db.execute(
+                "INSERT INTO facilities(name,kind,district,lat,lng) VALUES(?,?,?,?,?)",
+                (name, kind, district, lat, lng),
+            )
+            record_audit(db, account, "Facility added", name)
+    elif path in ("/api/message", "/api/share"):
+        if role not in ("officer", "responder"):
+            return denied
+        key = positive_id(data, "id")
+        where, args = scope(account)
+        incident = db.execute(f"SELECT * FROM incidents WHERE id=? AND {where}", (key, *args)).fetchone()
+        if not incident:
+            return denied
+        if path == "/api/share":
+            if not incident["safety"] or incident["status"] == "Closed":
+                raise ValueError("There is no active alert to share.")
+            body = f"Shared alert · {incident['affected_area']} · {incident['safety']}"
+        else:
+            body = required(data, "body", 1000)
+        db.execute(
+            "INSERT INTO messages(incident_id,sender,body,created) VALUES(?,?,?,?)", (key, uid, body, now())
+        )
+        staff(db, key, uid, f"New coordination message on incident #{key}.")
+        record_audit(db, account, "Incident message", str(key))
+    return 200, {"message": "Saved."}

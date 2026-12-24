@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { actions, activeAlerts, categories, severities, verificationPending } from './incident.js';
-import { hasPublicPin, IncidentMap } from './incident-map.jsx';
+import { Coordination, District } from './tools.jsx';
+import { hasPublicPin, IncidentMap, PinPicker } from './incident-map.jsx';
 
 const dateFormatter = new Intl.DateTimeFormat('en-LK', {
   dateStyle: 'medium',
@@ -45,6 +46,11 @@ function photoData(file) {
 export function ReportForm({ onReport, districts }) {
   const [pending, setPending] = useState(false);
   const [location, setLocation] = useState('');
+  const [pin, setPin] = useState(null);
+  function selectLocation(point) {
+    setPin(point);
+    setLocation(point.lat.toFixed(5)+', '+point.lng.toFixed(5));
+  }
   const [gpsStatus, setGpsStatus] = useState('You can enter the location manually.');
   const [photoError, setPhotoError] = useState('');
   const [descriptionLength, setDescriptionLength] = useState(0);
@@ -56,7 +62,7 @@ export function ReportForm({ onReport, districts }) {
     }
     setGpsStatus('Finding your location…');
     navigator.geolocation.getCurrentPosition(({ coords }) => {
-      setLocation(`${coords.latitude.toFixed(5)}, ${coords.longitude.toFixed(5)}`);
+      selectLocation({lat:coords.latitude,lng:coords.longitude});
       setGpsStatus('Coordinates added. You can include a landmark.');
     }, () => {
       setGpsStatus('Location could not be found. Enter a district and landmark.');
@@ -70,8 +76,8 @@ export function ReportForm({ onReport, districts }) {
     const photos = fields.getAll('photos').filter(file => file.name);
     fields.delete('photos');
     setPhotoError('');
-    if (photos.length > 2 || photos.some(file => file.size > 2 * 1024 * 1024 || !file.size)) {
-      setPhotoError('Choose up to two photos of 2 MB each.');
+    if (photos.length > 2 || photos.some(file => file.size > 10 * 1024 * 1024 || !file.size)) {
+      setPhotoError('Choose up to two files of 10 MB each.');
       return;
     }
     setPending(true);
@@ -119,15 +125,16 @@ export function ReportForm({ onReport, districts }) {
             <label>
               Nearest landmark or coordinates
               <input name="location" maxLength={160} placeholder="Example: Ratnapura, Muwagama junction"
-                value={location} onChange={event => setLocation(event.target.value)} required />
+                value={location} onChange={event => { setPin(null); setLocation(event.target.value); }} required />
             </label>
             <button type="button" className="secondary" onClick={locate}>Use current location</button>
             <p className="muted" role="status">{gpsStatus}</p>
+            <PinPicker value={pin} onChange={selectLocation} />
           </section>
           <section className="panel">
-            <h2>3. Photos</h2>
-            <label>Attach photos<input name="photos" type="file" accept="image/jpeg,image/png,image/webp" multiple /></label>
-            <p className="muted">Optional. Up to two JPEG, PNG, or WebP photos of 2 MB each.</p>
+            <h2>3. Photos or videos</h2>
+            <label>Attach photos or videos<input name="photos" type="file" accept="image/jpeg,image/png,image/webp,video/mp4,video/webm" multiple /></label>
+            <p className="muted">Optional. Up to two JPEG, PNG, WebP, MP4 or WebM files of 10 MB each.</p>
             {photoError && <p className="error-text" role="alert">{photoError}</p>}
           </section>
         </div>
@@ -220,7 +227,8 @@ export function IncidentQueue({ incidents }) {
   );
 }
 
-function VerificationForm({ incident, pending, submit }) {
+function VerificationForm({ incident, pending, submit, districts }) {
+  const [pin,setPin] = useState(null);
   const [preview, setPreview] = useState(null);
   function prepare(event) {
     event.preventDefault();
@@ -229,18 +237,21 @@ function VerificationForm({ incident, pending, submit }) {
   return (
     <div className="verification-form">
       <form onSubmit={prepare} onInput={() => setPreview(null)}>
+        <District districts={districts} value={incident.district} />
         <label>Confirmed affected area<input name="affected_area" defaultValue={incident.district ?? ''} maxLength={200} required /></label>
         <label>Public safety instructions<textarea name="safety" maxLength={1000} required /></label>
-        <fieldset className="coordinate-fields"><legend>Approved public map pin (optional)</legend>
-          <label>Latitude<input name="public_lat" type="number" min="5" max="10" step="any" /></label>
-          <label>Longitude<input name="public_lng" type="number" min="79" max="83" step="any" /></label>
+        <PinPicker value={pin} onChange={point => {setPin(point);setPreview(null);}} />
+        <fieldset key={pin ? pin.lat+','+pin.lng : 'manual'} className="coordinate-fields"><legend>Approved public map pin (optional)</legend>
+          <label>Latitude<input name="public_lat" defaultValue={pin?.lat} type="number" min="5" max="10" step="any" /></label>
+          <label>Longitude<input name="public_lng" defaultValue={pin?.lng} type="number" min="79" max="83" step="any" /></label>
         </fieldset>
+        <label>Affected radius (km, optional)<input name="radius" type="number" min="0" max="100" step="any" /></label>
         <button type="submit" className="secondary" disabled={pending}>Preview alert</button>
       </form>
       {preview && <div className="alert-preview">
         <h3>Public alert preview</h3>
         <p><SeverityBadge severity={incident.severity} /> <strong>{incident.category} alert</strong></p>
-        <p>{preview.affected_area}</p><p>{preview.safety}</p>
+        <p>{preview.district} · {preview.affected_area} {preview.radius && "· "+preview.radius+" km"}</p><p>{preview.safety}</p>
         {(preview.public_lat || preview.public_lng) && <p className="muted">Public map pin · {preview.public_lat}, {preview.public_lng}</p>}
         <button disabled={pending} onClick={() => submit('verify', preview)}>Verify and publish alert</button>
       </div>}
@@ -294,7 +305,7 @@ function DecisionForms({ incident, catalog, onAction }) {
     <section className="panel">
       <h2>{verificationPending(incident) ? 'Verification decision' : 'Response update'}</h2>
       <div className="decision-forms">{controls.map(action => {
-        if (action.name === 'verify') return <VerificationForm key={action.name} incident={incident} pending={pending} submit={submit} />;
+        if (action.name === 'verify') return <VerificationForm districts={catalog.districts} key={action.name} incident={incident} pending={pending} submit={submit} />;
         if (action.name === 'dispatch') return <DispatchForm key={action.name} incident={incident} catalog={catalog} pending={pending} submit={submit} />;
         return (
           <form key={action.name} onSubmit={event => {
@@ -332,7 +343,7 @@ function ProgressSteps({ incident }) {
 
 function IncidentTimeline({ history }) {
   return <ol className="timeline">{history.map((event, index) => (
-    <li key={index}><strong>{event.status}</strong><small> · <IncidentTime value={event.created} /></small><p>{event.note}</p></li>
+    <li key={index}><strong>{event.status}</strong><small> · <IncidentTime value={event.created} /></small>{event.actor && <small> · {event.actor}</small>}<p>{event.note}</p></li>
   ))}</ol>;
 }
 
@@ -397,7 +408,7 @@ export function Assignments({ incidents }) {
   );
 }
 
-export function IncidentDetail({ incident, role, catalog, onAction }) {
+export function IncidentDetail({ incident, role, catalog, onAction, refresh }) {
   if (!incident) return <Heading title="Incident unavailable" subtitle="Return to the incident list and try again." />;
   const reviewing = role === 'officer' && verificationPending(incident);
   const [backRoute, backLabel] = {
@@ -421,7 +432,8 @@ export function IncidentDetail({ incident, role, catalog, onAction }) {
           {incident.team && <p><strong>Response team</strong> · {incident.team}</p>}
           {incident.dispatch_instructions && <p><strong>Dispatch instructions</strong> · {incident.dispatch_instructions}</p>}
           {incident.evidence?.length > 0 && <div className="evidence-grid">
-            {incident.evidence.map(photo => <a key={photo.id} href={`/api/evidence/${photo.id}`} target="_blank" rel="noreferrer">
+            {incident.evidence.map(photo => photo.mime.startsWith('video/') ?
+              <video key={photo.id} controls preload="metadata" src={`/api/evidence/${photo.id}`} aria-label={photo.name} /> : <a key={photo.id} href={`/api/evidence/${photo.id}`} target="_blank" rel="noreferrer">
               <img src={`/api/evidence/${photo.id}`} alt={photo.name} loading="lazy" />
             </a>)}
           </div>}
@@ -432,6 +444,7 @@ export function IncidentDetail({ incident, role, catalog, onAction }) {
         </section>
       </div>
       {role === 'officer' && <DecisionForms key={`${incident.id}:${incident.status}`} incident={incident} catalog={catalog} onAction={onAction} />}
+      {incident.messages && <Coordination incident={incident} refresh={refresh} />}
       {role === 'responder' && <AssignmentActions key={incident.id} incident={incident} onAction={onAction} />}
     </>
   );
@@ -443,7 +456,7 @@ function AlertCards({ items }) {
     <article key={item.id} className={item.severity === 'Critical' ? 'record alert-record urgent' : 'record alert-record'}>
       <div>
         <SeverityBadge severity={item.severity} />
-        <h3>{item.category} alert</h3><p className="muted">{item.affected_area || item.reference}</p><p>{item.safety}</p>
+        <h3>{item.category} alert</h3><IncidentTime value={item.published} /><p className="muted">{item.affected_area || item.reference}</p><p>{item.safety}</p>
       </div>
       <a className="button secondary" href={`#alert/${item.id}`}>
         View status updates<span className="sr-only"> {item.reference}</span>
@@ -466,7 +479,7 @@ export function AlertDetail({ alert }) {
         <h2>Safety instructions</h2>
         <div className="record-top"><SeverityBadge severity={alert.severity} /><Badge>{alert.status}</Badge></div>
         {alert.affected_area && <p><strong>Affected area</strong> · {alert.affected_area}</p>}
-        <p>{alert.safety}</p>
+        <IncidentTime value={alert.published} /><p>{alert.safety}</p>
       </section>
     </>
   );
@@ -501,12 +514,30 @@ export function Reports({ incidents, officer = false }) {
   );
 }
 
-export function LiveMap({ alerts }) {
+const provinces = {
+  Central: ['Kandy', 'Matale', 'Nuwara Eliya'],
+  Eastern: ['Ampara', 'Batticaloa', 'Trincomalee'],
+  Northern: ['Jaffna', 'Kilinochchi', 'Mannar', 'Mullaitivu', 'Vavuniya'],
+  'North Central': ['Anuradhapura', 'Polonnaruwa'],
+  'North Western': ['Kurunegala', 'Puttalam'],
+  Sabaragamuwa: ['Kegalle', 'Ratnapura'],
+  Southern: ['Galle', 'Hambantota', 'Matara'],
+  Uva: ['Badulla', 'Monaragala'],
+  Western: ['Colombo', 'Gampaha', 'Kalutara'],
+};
+
+export function LiveMap({ alerts, facilities, districts }) {
+  const [province, setProvince] = useState('');
+  const region = provinces[province];
+  const [district,setDistrict] = useState('');
+  const [kind,setKind] = useState('');
+  const visible = useMemo(() => facilities.filter(item => (!region || region.includes(item.district)) && (!district || district === item.district) &&
+    (!kind || kind === item.kind)),[facilities,district,kind,region]);
   const [filter, setFilter] = useState('');
   const [category, setCategory] = useState('');
   const [selectedId, setSelectedId] = useState(null);
-  const matching = useMemo(() => alerts.filter(alert => (!filter || alert.severity === filter) &&
-    (!category || alert.category === category)), [alerts, filter, category]);
+  const matching = useMemo(() => alerts.filter(alert => (!region || region.includes(alert.district)) && (!filter || alert.severity === filter) &&
+    (!category || alert.category === category) && (!district || district === alert.district)), [alerts, filter, category, district, region]);
   return (
     <>
       <Heading title="Live map" subtitle="Active alerts with locations approved by an authority officer." />
@@ -518,6 +549,20 @@ export function LiveMap({ alerts }) {
           <label className="map-filter">Category<select value={category} onChange={event => { setCategory(event.target.value); setSelectedId(null); }}>
             <option value="">All categories</option>{categories.map(value => <option key={value}>{value}</option>)}
           </select></label>
+          <label className="map-filter">Province<select value={province} onChange={e => {
+            setProvince(e.target.value);
+            setDistrict('');
+            setSelectedId(null);
+          }}>
+            <option value="">All provinces</option>{Object.keys(provinces).map(name => <option key={name}>{name}</option>)}
+          </select></label>
+          <label className="map-filter">District<select value={district} onChange={e => {setDistrict(e.target.value);setSelectedId(null);}}>
+            <option value="">All districts</option>{(region || districts).map(d => <option key={d}>{d}</option>)}
+          </select></label>
+          <label className="map-filter">Facilities<select value={kind} onChange={e => setKind(e.target.value)}>
+            <option value="">All facilities</option><option>Hospital</option><option>Shelter</option><option value="off">Hide facilities</option>
+          </select></label>
+          <p className="muted">{visible.length} facilities · H Hospital · S Shelter</p>
         </section><section className="panel"><h2>Verified incidents <span className="map-count">{matching.length}</span></h2>
           {matching.length ? <ul className="clean-list">{matching.map(alert => (
             <li className="map-result" key={alert.id}>
@@ -528,13 +573,13 @@ export function LiveMap({ alerts }) {
             </li>
           ))}</ul> : <p className="muted">{alerts.length ? "No active alerts match these filters." : "There are no active public alerts."}</p>}
         </section></div>
-        <IncidentMap alerts={matching} selectedId={selectedId} />
+        <IncidentMap facilities={visible} alerts={matching} selectedId={selectedId} />
       </div>
     </>
   );
 }
 
-export function Dashboard({ incidents, alerts, role }) {
+export function Dashboard({ incidents, alerts, role, districtPreference }) {
   if (role === 'officer' || role === 'admin') {
     const pending = incidents.filter(verificationPending).sort((first, second) =>
       severities.indexOf(first.severity) - severities.indexOf(second.severity) || first.created.localeCompare(second.created));
@@ -555,9 +600,9 @@ export function Dashboard({ incidents, alerts, role }) {
     );
   }
   const ranked = [...alerts].sort((first, second) => severities.indexOf(first.severity) - severities.indexOf(second.severity));
-  const warning = ranked[0];
-  const district = incidents.find(item => item.district)?.district;
-  const nearby = district ? ranked.filter(item => item.affected_area?.toLowerCase().includes(district.toLowerCase())) : [];
+  const district = districtPreference || incidents.find(item => item.district)?.district;
+  const nearby = district ? ranked.filter(item => item.district === district || item.affected_area?.toLowerCase().includes(district.toLowerCase())) : [];
+  const warning = nearby[0] || ranked[0];
   return (
     <>
       <Heading title="Civilian dashboard" subtitle="Verified warnings and your disaster reports" />

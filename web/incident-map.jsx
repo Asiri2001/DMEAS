@@ -9,7 +9,8 @@ const attribution = '&copy; <a href="https://www.openstreetmap.org/copyright">Op
 
 export const hasPublicPin = alert => Number.isFinite(alert.public_lat) && Number.isFinite(alert.public_lng);
 
-export function IncidentMap({ alerts, selectedId }) {
+const noFacilities = [];
+export function IncidentMap({ alerts, selectedId, facilities = noFacilities }) {
   const container = useRef(null);
   const mapRef = useRef(null);
   const layerRef = useRef(null);
@@ -55,24 +56,33 @@ export function IncidentMap({ alerts, selectedId }) {
         area.textContent = alert.affected_area;
         element.append(area);
       }
+      if (alert.radius) L.circle([alert.public_lat,alert.public_lng], {
+        radius:alert.radius * 1000, color:colors[alert.severity], weight:1, interactive:false,
+      }).addTo(layer);
       const marker = L.circleMarker([alert.public_lat, alert.public_lng], {
         radius: 9, color: '#fff', weight: 2, fillColor: colors[alert.severity] || '#075ca8', fillOpacity: 1,
       }).bindPopup(element).addTo(layer);
       markers.current.set(alert.id, marker);
     });
-    if (points.length) {
-      map.fitBounds(points.map(item => [item.public_lat, item.public_lng]), { padding: [24, 24], maxZoom: 10, animate: false });
+    for (const facility of facilities) {
+      const label = document.createElement('strong');
+      label.textContent = facility.kind + ' · ' + facility.name;
+      const icon = L.divIcon({className:'facility-icon '+facility.kind.toLowerCase(),html:facility.kind[0],iconSize:[24,24]});
+      L.marker([facility.lat,facility.lng],{icon,title:label.textContent}).addTo(layer).bindPopup(label);
+    }
+    if (points.length || facilities.length) {
+      map.fitBounds([...points.map(item => [item.public_lat, item.public_lng]), ...facilities.map(item => [item.lat,item.lng])], { padding: [24, 24], maxZoom: 10, animate: false });
     } else {
       map.setView(center, 7, { animate: false });
     }
-  }, [alerts]);
+  }, [alerts, facilities]);
 
   useEffect(() => {
     const marker = markers.current.get(selectedId?.id);
     if (!marker) return;
     mapRef.current.setView(marker.getLatLng(), Math.max(mapRef.current.getZoom(), 10), { animate: false });
     marker.openPopup();
-  }, [alerts, selectedId]);
+  }, [alerts, facilities, selectedId]);
 
   return (
     <div className="map-container">
@@ -80,4 +90,31 @@ export function IncidentMap({ alerts, selectedId }) {
       {tilesFailed && <p className="muted" role="status">The map background is unavailable. The incident list is still available.</p>}
     </div>
   );
+}
+
+export function PinPicker({ value, onChange }) {
+  const container = useRef(null);
+  const map = useRef(null);
+  const marker = useRef(null);
+  const change = useRef(onChange);
+  change.current = onChange;
+  useEffect(() => {
+    const instance = L.map(container.current,{scrollWheelZoom:false}).setView(center,7);
+    map.current = instance;
+    L.tileLayer(tiles,{attribution,maxZoom:19}).addTo(instance);
+    instance.on('click', e => change.current(e.latlng));
+    return () => instance.remove();
+  },[]);
+  useEffect(() => {
+    marker.current?.remove();
+    if (!value) return;
+    const point = L.marker(value,{draggable:true,icon:L.divIcon({
+      className:'selected-point',html:'',iconSize:[22,22],
+    })}).addTo(map.current);
+    point.on('dragend', () => change.current(point.getLatLng()));
+    marker.current = point;
+    map.current.panTo(value);
+  },[value]);
+  return <div><div ref={container} className="pin-picker" aria-label="Select location" />
+    <p className="muted">{value ? value.lat.toFixed(5)+', '+value.lng.toFixed(5)+' · Drag to adjust' : 'Click the map to place a pin.'}</p></div>;
 }

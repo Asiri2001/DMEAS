@@ -1,6 +1,6 @@
 # DMEAS
 
-Local coursework prototype for the Disaster Management and Emergency Alert System.
+Disaster Management and Emergency Alert System.
 
 The frontend uses React and Vite. The Python backend serves the built frontend, handles the incident API, and stores reports and status history in SQLite.
 
@@ -58,6 +58,22 @@ Use the same `--db` option when creating accounts if the running server uses a c
 4. Dispatch the verified incident to the configured team with instructions. Sign in as its responder to acknowledge the assignment and log progress. Sign in as officer again to mark the incident under control and close it.
 5. Sign back in as the reporting civilian and view the timeline under **Track my reports**. Active verified incidents appear under **Public alerts**, which is available without signing in.
 
-The server listens on loopback. Use fictional data. Civilians see their own reports, and responders see the incidents assigned to their team. Officers see all reports, including earlier demo reports without an account owner. Evidence supports two photos per report, up to 2 MB each. Report evidence, original location, and dispatch instructions are private. Only the approved area, safety instructions, and optional public pin are published alongside the public incident reference, category, severity, and status.
+The server listens on loopback. Use fictional data. Civilians see their own reports, and responders see the incidents assigned to their team. Officers see all reports, including earlier demo reports without an account owner. Evidence supports up to two JPEG, PNG, WebP, MP4 or WebM files per report, up to 10 MiB each. Report evidence, original location, and dispatch instructions are private. Only the approved area, safety instructions, and optional public pin are published alongside the public incident reference, category, severity, and status.
 
-The live map uses Leaflet and OpenStreetMap tiles. Use `VITE_MAP_TILE_URL` at build time to select a compatible OpenStreetMap-derived tile endpoint. The incident list remains usable when tiles are unavailable. Notification delivery currently records in-app alert publication. Email, SMS, and browser push are pending.
+The live map uses Leaflet and OpenStreetMap tiles. Use `VITE_MAP_TILE_URL` at build time to select a compatible OpenStreetMap-derived tile endpoint. The incident list remains usable when tiles are unavailable. Civilian profiles subscribe to district alerts. Officers with a team see reports routed or assigned to it. Officers without a team have national access and handle unmatched reports. Saving a rule also routes matching pending reports. Admins with incident access and officers can print analytics to PDF or download filtered CSV. Administrators maintain confirmed hospital and shelter locations under Facilities.
+
+## Optional delivery services
+
+The inbox works with SQLite alone. Configure the same environment in the API and delivery worker. Keep provider credentials outside Git. Use a test sender and consenting recipients for exercises.
+
+- Email and password recovery use STARTTLS with `DMEAS_SMTP_HOST`, `DMEAS_SMTP_PORT` (default 587), `DMEAS_SMTP_FROM` and, for authenticated relays, `DMEAS_SMTP_USER` and `DMEAS_SMTP_PASSWORD`.
+- SMS uses `DMEAS_TWILIO_SID`, `DMEAS_TWILIO_TOKEN` and `DMEAS_TWILIO_FROM`.
+- Browser push requires HTTPS or localhost, browser permission, and `python3 -m pip install pywebpush` in the worker environment. Configure `DMEAS_VAPID_PUBLIC` (URL-safe base64 public key), `DMEAS_VAPID_PRIVATE` (path to the matching private PEM), and `DMEAS_VAPID_EMAIL` (contact address). Saving push preferences associates one browser per account.
+
+Run `python3 delivery.py --db dmeas.sqlite3 --watch` alongside the app for background delivery. Omit `--watch` for a single queue drain. Use the actual database path for that deployment. Confirm outbound network access and worker support before enabling a hosted channel. Recovery emails are sent directly. Other messages enter the queue when an opted-in recipient receives an update. Administration → Notification delivery shows provider acceptance and failures. A provider acceptance is an acknowledgement of submission. Check the provider before resending any interrupted or failed delivery.
+
+### Agency staff
+
+Open Administration → Users and roles → Create staff account. Choose an agency and team, then share the individual sign-in email and initial password privately. Staff can change their password in Profile. The eleven starter directory entries each have an Operations team. They do not connect to actual agencies. Add local teams in Agencies and teams and assign district/category rules under Routing rules.
+
+Agency officers review incidents routed or assigned to their team, publish incident warnings on verification and dispatch within their agency. Responders see their team's assignments and can acknowledge and log progress. National officers (no team) can handle unmatched reports, dispatch across agencies and publish standalone announcements. Changing a user's role or team ends their sessions.
