@@ -420,7 +420,4 @@ form .check-row { display: flex; align-items: center; gap: 9px; }
 .admin-form select { max-width: 100%; text-overflow: ellipsis; }
 .account-row .admin-form select[name=team_id] { width: min(100%, 320px); }
 
-.practice-toggle { display: flex; align-items: center; gap: 8px; margin-top: 14px; }
-.practice-toggle input { width: 18px; height: 18px; }
-.practice-note { display: block; padding: 10px; background: #fff3cb; color: #633c00; font-weight: 600; }
-.facility-icon.shelter.practice { background: #fff3cb; color: #673d00; border-style: dashed; }
+.route-list { max-height: 70vh; overflow-y: auto; }

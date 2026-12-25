@@ -70,6 +70,14 @@ def migrate(db):
         for field, declaration in fields.items():
             if field not in columns:
                 db.execute(f"ALTER TABLE {table} ADD COLUMN {field} {declaration}")
+    # Restore only an exact, unique audit match. Never infer the officer from a current assignment.
+    db.execute("""UPDATE history AS h SET actor_id=(
+        SELECT CASE WHEN count(DISTINCT a.actor_id)=1 THEN min(a.actor_id) END
+        FROM audit_events a JOIN incidents i ON i.id=h.incident_id
+        WHERE a.created=h.created AND (
+          (h.status='Pending verification' AND a.action='Report submitted' AND a.target=cast(i.id AS TEXT))
+          OR (a.action=h.status AND a.target=printf('DM-%s-%04d',substr(i.created,1,4),i.id))))
+        WHERE h.actor_id IS NULL""")
     db.execute("""UPDATE incidents SET published=(SELECT min(created) FROM history
                   WHERE incident_id=incidents.id AND status='Verified')
                   WHERE published IS NULL AND safety IS NOT NULL""")
@@ -110,6 +118,7 @@ def personal(db, account):
         "SELECT name,mobile,district,mail,sms,push,watch_lat,watch_lng FROM profiles WHERE account_id=?", (uid,)
     ).fetchone()
     return {
+        "account_id": uid,
         "unit": next(iter(rows(db, """SELECT a.name AS agency,t.name AS team FROM teams t
             JOIN agencies a ON a.id=t.agency_id WHERE t.id=?""", (account["team_id"],))), None),
         "profile": dict(profile) if profile else {},

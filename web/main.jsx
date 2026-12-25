@@ -8,6 +8,7 @@ import { AlertDetail, Alerts, Assignments, Dashboard, Heading, IncidentDetail, I
 import { Administration, roleLabels } from './admin.jsx';
 import { request as requestApi } from './incident.js';
 import { Analytics, Community, Inbox, Profile, Recovery } from './tools.jsx';
+import { useBrowserNotices } from './browser-notices.jsx';
 import './styles.css';
 
 const links = {
@@ -92,6 +93,7 @@ function App() {
   const [catalog, setCatalog] = useState(null);
   const [administration, setAdministration] = useState(null);
   const [me, setMe] = useState(null);
+  useBrowserNotices(account?.id, me);
   const [community, setCommunity] = useState({announcements:[],facilities:[]});
   const [signingOut, setSigningOut] = useState(false);
   const activeRequest = useRef(null);

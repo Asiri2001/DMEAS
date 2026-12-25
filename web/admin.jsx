@@ -130,7 +130,7 @@ function Routing({ data, onSave }) {
     <div className="columns">
       <section className="panel">
         <h2>Automatic routing</h2>
-        {data.rules.length ? <ul className="clean-list">{data.rules.map(rule => (
+        {data.rules.length ? <ul className="clean-list route-list">{data.rules.map(rule => (
           <li key={`${rule.district}:${rule.category}`}><strong>{rule.district} · {rule.category}</strong><p>{teams.get(rule.team_id)}</p></li>
         ))}</ul> : <p className="muted">No routing rules have been added.</p>}
       </section>
@@ -145,6 +145,14 @@ function Routing({ data, onSave }) {
             </label>
             <p>Officers on this team will see pending reports for these routes. Existing rules stay in place.</p>
           </AdminForm>}
+        <h2>Agency routing</h2>
+        <p>Initial review by category across all districts. Dispatch still requires an officer.</p>
+        <ul className="clean-list">{Object.entries(data.review_agencies || {}).map(([category,agency]) =>
+          <li key={category}><strong>{category}</strong><p>{agency}</p></li>)}</ul>
+        <AdminForm action="routing" onSave={onSave} button="Activate agency routing">
+          <input type="hidden" name="fill" value="agencies" />
+          <p>Fill gaps and route pending reports. Replace legacy Kandy Flood (Agency1) and Galle Flood (Training) rules if present. Preserve other overrides.</p>
+        </AdminForm>
         <h2>Set a routing rule</h2>
         {data.teams.length ? <AdminForm action="routing" onSave={onSave} button="Save rule">
           <label>District<select name="district" defaultValue="" required>

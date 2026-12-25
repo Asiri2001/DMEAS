@@ -118,6 +118,8 @@ def incident_list(db, account):
             name = entry.pop("actor_name")
             if actor and account['role'] != 'civilian':
                 entry['actor'] = f'{name} (#{actor})' if name else f'User #{actor}'
+            elif not actor and account['role'] != 'civilian':
+                entry['actor'] = 'Legacy record · actor unknown'
         item["evidence"] = [dict(photo) for photo in db.execute(
             "SELECT id, name, mime FROM evidence WHERE incident_id=? ORDER BY id", (item["id"],),
         )]

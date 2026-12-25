@@ -1,4 +1,3 @@
-import { practiceShelters } from './practice-shelters.js';
 import { useMemo, useState } from 'react';
 import { actions, activeAlerts, categories, severities, verificationPending } from './incident.js';
 import { Coordination, District } from './tools.jsx';
@@ -544,9 +543,8 @@ export function LiveMap({ alerts, facilities, districts }) {
   const region = provinces[province];
   const [district,setDistrict] = useState('');
   const [kind,setKind] = useState('');
-  const [practice, setPractice] = useState(false);
-  const visible = useMemo(() => (practice ? facilities.concat(practiceShelters) : facilities).filter(item => (!region || region.includes(item.district)) && (!district || district === item.district) &&
-    (!kind || kind === item.kind)),[facilities,district,kind,region,practice]);
+  const visible = useMemo(() => facilities.filter(item => (!region || region.includes(item.district)) && (!district || district === item.district) &&
+    (!kind || kind === item.kind)),[facilities,district,kind,region]);
   const [filter, setFilter] = useState('');
   const [category, setCategory] = useState('');
   const [selectedId, setSelectedId] = useState(null);
@@ -577,13 +575,8 @@ export function LiveMap({ alerts, facilities, districts }) {
             <option value="">All facilities</option><option>Hospital</option><option>Shelter</option><option value="off">Hide facilities</option>
           </select></label>
           {kind !== 'off' && <>
-            {kind !== 'Hospital' && <label className="practice-toggle">
-              <input type="checkbox" checked={practice} onChange={e => {setPractice(e.target.checked);setSelectedId(null);}} />
-              Show practice shelters
-            </label>}
-            <p className="muted">{visible.filter(f => !f.practice).length} facilities · H Hospital · S Shelter</p>
-            {visible.some(f => f.practice) && <strong className="practice-note">T · {visible.filter(f => f.practice).length} fictional shelters. Do not travel to test pins.</strong>}
-            {kind !== 'Hospital' && !visible.some(f => f.kind === 'Shelter' && !f.practice) &&
+            <p className="muted">{visible.length} facilities · H Hospital · S Shelter</p>
+            {kind !== 'Hospital' && !visible.some(f => f.kind === 'Shelter') &&
               <p>No shelter locations confirmed for this area.</p>}
             <small>Directory only. Check availability before travelling.</small>
             {!!visible.length && <details><summary>Find a facility</summary>

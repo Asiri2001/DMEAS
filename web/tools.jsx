@@ -1,3 +1,4 @@
+import { BrowserNotices } from './browser-notices.jsx';
 import { useState } from 'react';
 import { post, categories, severities } from './incident.js';
 import { Heading, IncidentTime } from './incident-views.jsx';
@@ -72,12 +73,13 @@ export function Profile({ me, districts, refresh, account }) {
           <input type="hidden" name="public_lng" value={watch?.lng ?? ''} />
         </details>}
         <p className="muted">Your inbox receives district alerts and report updates. Choose additional channels below.</p>
-        {Object.entries({mail:'Email',sms:'SMS',push:'Browser push'}).map(([key,title]) => {
+        {Object.entries({mail:'Email',sms:'SMS',push:'Web Push when closed'}).map(([key,title]) => {
           const available = channels[key] && (key !== 'push' || ('PushManager' in window && 'serviceWorker' in navigator));
           return <label className="check-row" key={key}><input name={key} type="checkbox" value={key === 'push' ? pushKey : 'yes'}
             defaultChecked={!!profile[key]} disabled={!available} />{title}{!available && ' · unavailable'}</label>;
         })}
-      </Submit></section>
+      </Submit>
+      <BrowserNotices accountId={account.id} /></section>
       <section className="panel"><h2>Change password</h2>
         <Submit path="password" label="Change password and sign out" after={() => location.replace('/?updated#sign-in')}>
           <label>Current password<input name="current" type="password" autoComplete="current-password" required /></label><NewPassword />

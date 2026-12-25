@@ -85,6 +85,44 @@ AGENCIES = (
 )
 
 
+# DMEAS defaults for initial review. Dispatch remains a separate officer decision.
+REVIEW_AGENCIES = {
+    "Flood": "Disaster Management Centre (DMC)",
+    "Landslide": "National Building Research Organisation (NBRO)",
+    "Fire": "Municipal Fire & Rescue Services",
+    "Storm": "Department of Meteorology",
+    "Industrial accident": "Municipal Fire & Rescue Services",
+    "Road emergency": "Sri Lanka Police",
+    "Other": "Disaster Management Centre (DMC)",
+}
+
+
+def activate_routes(db):
+    teams = {(row["agency"], row["name"]): row["id"] for row in team_directory(db)}
+    if any((agency, "Operations") not in teams for agency in REVIEW_AGENCIES.values()):
+        raise ValueError("Restore missing agency Operations teams before activation.")
+    replaced = []
+    for district, agency, team in (("Kandy", "Agency1", "Team 1"), ("Galle", "Training", "Team B")):
+        if db.execute("DELETE FROM routing_rules WHERE district=? AND category='Flood' AND team_id=?",
+                      (district, teams.get((agency, team)))).rowcount:
+            replaced.append(f"{district} Flood from {agency} / {team}")
+    added = db.executemany("INSERT OR IGNORE INTO routing_rules(district,category,team_id) VALUES(?,?,?)",
+        ((district, category, teams[agency, "Operations"])
+         for district in DISTRICTS for category, agency in REVIEW_AGENCIES.items())).rowcount
+    pending = db.execute("""SELECT i.id,i.category,i.district,r.team_id FROM incidents i
+        JOIN routing_rules r ON r.district=i.district AND r.category=i.category
+        WHERE i.status='Pending verification' AND i.route_team IS NOT r.team_id""").fetchall()
+    for incident, category, district, team in pending:
+        db.execute("UPDATE incidents SET route_team=? WHERE id=?", (team, incident))
+        db.execute("""INSERT INTO notices(recipient,body,incident_id,created)
+            SELECT id,?,?,? FROM accounts WHERE role='officer' AND team_id=?""",
+            (f"Report #{incident} awaiting verification · {category} · {district}", incident, now(), team))
+    message = f"{added} rules activated · {len(pending)} pending reports routed"
+    if replaced:
+        message += " · Replaced " + ", ".join(replaced)
+    return message
+
+
 def seed_agencies(db):
     for name in AGENCIES:
         added = db.execute("INSERT OR IGNORE INTO agencies(name) VALUES (?)", (name,))
@@ -113,6 +151,7 @@ def team_catalog(db, team_id=None):
 
 def admin_overview(db):
     data = team_catalog(db)
+    data["review_agencies"] = REVIEW_AGENCIES
     data["agencies"] = [dict(row) for row in db.execute("SELECT id, name FROM agencies ORDER BY name")]
     data["accounts"] = [dict(row) for row in db.execute(
         "SELECT id, email, role, team_id, incident_access FROM accounts ORDER BY email"
@@ -175,6 +214,10 @@ def admin_action(db, action, data, actor):
         return 201, {"message": f"Created {role} account for {email}."}
     if action == "accounts":
         return change_account(db, data, actor)
+    if action == "routing" and data.get("fill") == "agencies":
+        result = activate_routes(db)
+        record_audit(db, actor, "Agency routing activated", result)
+        return 200, {"message": result}
     if action == "routing" and data.get("fill") == "missing":
         team = positive_id(data, "team_id")
         if not db.execute("SELECT 1 FROM teams WHERE id=?", (team,)).fetchone():

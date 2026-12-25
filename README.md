@@ -87,10 +87,20 @@ Each row links to its source. Way coordinates approximate the facility footprint
 Listings do not establish emergency capabilities, opening hours or bed availability.
 The app imports missing records at startup and respects administrator removals.
 
-Live map → Show practice shelters adds fictional T markers in the browser only.
-Never use these for travel. Administrators can add confirmed shelter locations
+Administrators can add confirmed shelter locations
 under Facilities and remove stale listings. Check availability separately.
 
 Administration → Routing rules → Fill missing routes applies the selected team
 to all uncovered district and category pairs, preserving existing rules.
 Choose a team only when authorised to grant its officers that access.
+
+Activate agency routing in Administration → Routing rules. The initial review
+team is selected for each uncovered district and hazard pair. DMC receives floods
+and other hazards, NBRO landslides, Meteorology storms, Fire & Rescue fires and
+industrial accidents, and Police road emergencies. These are configurable app
+defaults. The two legacy placeholder flood rules are replaced on activation.
+Existing assignments and decisions remain intact.
+
+Under My profile, enable browser notifications separately on each device.
+This option checks the inbox while signed in with a tab open. Reminders omit
+incident details. External delivery requires provider configuration and a worker.

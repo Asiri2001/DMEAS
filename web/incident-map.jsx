@@ -68,7 +68,7 @@ export function IncidentMap({ alerts, selectedId, facilities = noFacilities }) {
       const label = document.createElement('strong');
       label.textContent = facility.kind + ' · ' + facility.name + ' · ' + facility.district;
       const popup = document.createElement('div');
-      popup.append(label, document.createElement('br'), facility.practice ? 'Fictional point. Do not travel here.' : 'Availability unconfirmed.');
+      popup.append(label, document.createElement('br'), 'Availability unconfirmed.');
       if (facility.source) {
         const link = document.createElement('a');
         link.href = facility.source;
@@ -77,7 +77,7 @@ export function IncidentMap({ alerts, selectedId, facilities = noFacilities }) {
         link.textContent = 'OpenStreetMap record';
         popup.append(document.createElement('br'), link);
       }
-      const icon = L.divIcon({className:'facility-icon '+facility.kind.toLowerCase()+(facility.practice ? ' practice' : ''),html:facility.practice ? 'T' : facility.kind[0],iconSize:[24,24]});
+      const icon = L.divIcon({className:'facility-icon '+facility.kind.toLowerCase(),html:facility.kind[0],iconSize:[24,24]});
       const marker = L.marker([facility.lat,facility.lng],{icon,title:label.textContent, zIndexOffset:-500}).addTo(layer).bindPopup(popup);
       markers.current.set('facility-'+facility.id, marker);
     }
@@ -97,7 +97,6 @@ export function IncidentMap({ alerts, selectedId, facilities = noFacilities }) {
 
   return (
     <div className="map-container">
-      {facilities.some(f => f.practice) && <div className="practice-note">Practice layer active · T pins are fictional</div>}
       <div className="incident-map" ref={container} role="region" aria-label="Map of published incident locations" />
       {tilesFailed && <p className="muted" role="status">The map background is unavailable. The incident list is still available.</p>}
     </div>
