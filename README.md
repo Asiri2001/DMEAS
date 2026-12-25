@@ -77,3 +77,20 @@ Run `python3 delivery.py --db dmeas.sqlite3 --watch` alongside the app for backg
 Open Administration → Users and roles → Create staff account. Choose an agency and team, then share the individual sign-in email and initial password privately. Staff can change their password in Profile. The eleven starter directory entries each have an Operations team. They do not connect to actual agencies. Add local teams in Agencies and teams and assign district/category rules under Routing rules.
 
 Agency officers review incidents routed or assigned to their team, publish incident warnings on verification and dispatch within their agency. Responders see their team's assignments and can acknowledge and log progress. National officers (no team) can handle unmatched reports, dispatch across agencies and publish standalone announcements. Changing a user's role or team ends their sessions.
+
+### Map data and routing
+
+The hospital directory in hospitals.csv contains one mapped hospital per district.
+© OpenStreetMap contributors, [ODbL 1.0](https://www.openstreetmap.org/copyright),
+via the [Geofabrik Sri Lanka extract](https://download.geofabrik.de/asia/sri-lanka.html).
+Each row links to its source. Way coordinates approximate the facility footprint.
+Listings do not establish emergency capabilities, opening hours or bed availability.
+The app imports missing records at startup and respects administrator removals.
+
+Live map → Show practice shelters adds fictional T markers in the browser only.
+Never use these for travel. Administrators can add confirmed shelter locations
+under Facilities and remove stale listings. Check availability separately.
+
+Administration → Routing rules → Fill missing routes applies the selected team
+to all uncovered district and category pairs, preserving existing rules.
+Choose a team only when authorised to grant its officers that access.

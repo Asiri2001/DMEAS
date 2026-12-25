@@ -1,6 +1,7 @@
 """Profile, geographic routing, internal communications and notification outbox."""
 
 import json
+import math
 import os
 import re
 import secrets
@@ -60,6 +61,8 @@ GET = {"/api/community", "/api/me"}
 
 def migrate(db):
     for table, fields in {
+        "profiles": {"watch_lat":"REAL", "watch_lng":"REAL"},
+        "facilities": {"source":"TEXT"},
         "history": {"actor_id": "INTEGER REFERENCES accounts(id)"},
         "incidents": {"route_team": "INTEGER REFERENCES teams(id)", "radius": "REAL", "published": "TEXT"},
     }.items():
@@ -104,7 +107,7 @@ def community(db):
 def personal(db, account):
     uid = account["id"]
     profile = db.execute(
-        "SELECT name,mobile,district,mail,sms,push FROM profiles WHERE account_id=?", (uid,)
+        "SELECT name,mobile,district,mail,sms,push,watch_lat,watch_lng FROM profiles WHERE account_id=?", (uid,)
     ).fetchone()
     return {
         "unit": next(iter(rows(db, """SELECT a.name AS agency,t.name AS team FROM teams t
@@ -143,14 +146,21 @@ def notify(db, uid, body, incident=None):
                 )
 
 
-def broadcast(db, district, body, exclude=None):
-    for row in db.execute(
-        """SELECT account_id FROM profiles JOIN accounts ON accounts.id=account_id
-        WHERE role='civilian' AND district=?""",
-        (district,),
+def broadcast(db, district, body, exclude=None, lat=None, lng=None, radius=None):
+    for uid, home, x, y in db.execute(
+        """SELECT account_id,district,watch_lat,watch_lng FROM profiles JOIN accounts ON accounts.id=account_id
+        WHERE role='civilian' AND (district=? OR watch_lat IS NOT NULL)""", (district,)
     ):
-        if row[0] != exclude:
-            notify(db, row[0], body)
+        if uid == exclude:
+            continue
+        if home != district:
+            if not radius or lat is None or x is None:
+                continue
+            a = math.sin(math.radians(x-lat)/2)**2 + math.cos(math.radians(lat))*math.cos(
+                math.radians(x))*math.sin(math.radians(y-lng)/2)**2
+            if 12742 * math.asin(math.sqrt(a)) > radius:
+                continue
+        notify(db, uid, body)
 
 
 def staff(db, incident, sender, body):
@@ -214,7 +224,8 @@ def recovery(db, path, data, origin):
     return 200, {"message": "Password updated. Sign in again."}
 
 
-def save_profile(db, uid, data):
+def save_profile(db, uid, data, position):
+    lat, lng = position(data)
     name = required(data, "name", 100)
     district = lookup_choice(data, "district", DISTRICTS)
     mobile = re.sub(r"[ -]", "", str(data.get("mobile", "")))
@@ -237,8 +248,8 @@ def save_profile(db, uid, data):
     if data.get("push") and not subscription:
         raise ValueError("Enable push on this browser first.")
     db.execute(
-        """INSERT OR REPLACE INTO profiles(account_id,name,mobile,district,mail,sms,push,subscription)
-                  VALUES(?,?,?,?,?,?,?,?)""",
+        """INSERT OR REPLACE INTO profiles(account_id,name,mobile,district,mail,sms,push,subscription,watch_lat,watch_lng)
+                  VALUES(?,?,?,?,?,?,?,?,?,?)""",
         (
             uid,
             name,
@@ -247,7 +258,7 @@ def save_profile(db, uid, data):
             bool(data.get("mail")),
             bool(data.get("sms")),
             bool(data.get("push")),
-            json.dumps(subscription, sort_keys=True) if subscription else None,
+            json.dumps(subscription, sort_keys=True) if subscription else None, lat, lng,
         ),
     )
 
@@ -260,7 +271,7 @@ def action(db, path, data, account, origin, position):
     uid, role = account["id"], account["role"]
     denied = 403, {"error": "You do not have permission for this action."}
     if path == "/api/profile":
-        save_profile(db, uid, data)
+        save_profile(db, uid, data, position)
         record_audit(db, account, "Profile updated", "Account")
     elif path == "/api/password":
         if not authenticate(db, {"email": account["email"], "password": data.get("current")}):

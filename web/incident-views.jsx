@@ -1,3 +1,4 @@
+import { practiceShelters } from './practice-shelters.js';
 import { useMemo, useState } from 'react';
 import { actions, activeAlerts, categories, severities, verificationPending } from './incident.js';
 import { Coordination, District } from './tools.jsx';
@@ -288,6 +289,7 @@ function DispatchForm({ incident, catalog, pending, reassign, submit }) {
 
 function DecisionForms({ incident, catalog, onAction }) {
   const [pending, setPending] = useState(false);
+  const [point, setPoint] = useState(null);
   const controls = actions[incident.status] ?? [];
   if (!controls.length) return null;
 
@@ -304,6 +306,17 @@ function DecisionForms({ incident, catalog, onAction }) {
   return (
     <section className="panel">
       <h2>{verificationPending(incident) ? 'Verification decision' : 'Response update'}</h2>
+      {!verificationPending(incident) && <details>
+        <summary>Update public map location</summary>
+        <form onSubmit={event => {
+          event.preventDefault();
+          submit('pin', {public_lat:point.lat, public_lng:point.lng, radius:event.currentTarget.elements.pinRadius.value});
+        }}>
+          <PinPicker value={point} onChange={setPoint} />
+          <label>Affected radius (km)<input name="pinRadius" type="number" min="0" max="100" step="any" defaultValue={incident.radius || 0} /></label>
+          <button disabled={pending || !point}>Publish corrected pin</button>
+        </form>
+      </details>}
       <div className="decision-forms">{controls.map(action => {
         if (action.name === 'verify') return <VerificationForm districts={catalog.districts} key={action.name} incident={incident} pending={pending} submit={submit} />;
         if (action.name === 'dispatch') return <DispatchForm key={action.name} incident={incident} catalog={catalog} pending={pending} submit={submit} />;
@@ -531,8 +544,9 @@ export function LiveMap({ alerts, facilities, districts }) {
   const region = provinces[province];
   const [district,setDistrict] = useState('');
   const [kind,setKind] = useState('');
-  const visible = useMemo(() => facilities.filter(item => (!region || region.includes(item.district)) && (!district || district === item.district) &&
-    (!kind || kind === item.kind)),[facilities,district,kind,region]);
+  const [practice, setPractice] = useState(false);
+  const visible = useMemo(() => (practice ? facilities.concat(practiceShelters) : facilities).filter(item => (!region || region.includes(item.district)) && (!district || district === item.district) &&
+    (!kind || kind === item.kind)),[facilities,district,kind,region,practice]);
   const [filter, setFilter] = useState('');
   const [category, setCategory] = useState('');
   const [selectedId, setSelectedId] = useState(null);
@@ -562,7 +576,20 @@ export function LiveMap({ alerts, facilities, districts }) {
           <label className="map-filter">Facilities<select value={kind} onChange={e => setKind(e.target.value)}>
             <option value="">All facilities</option><option>Hospital</option><option>Shelter</option><option value="off">Hide facilities</option>
           </select></label>
-          <p className="muted">{visible.length} facilities · H Hospital · S Shelter</p>
+          {kind !== 'off' && <>
+            {kind !== 'Hospital' && <label className="practice-toggle">
+              <input type="checkbox" checked={practice} onChange={e => {setPractice(e.target.checked);setSelectedId(null);}} />
+              Show practice shelters
+            </label>}
+            <p className="muted">{visible.filter(f => !f.practice).length} facilities · H Hospital · S Shelter</p>
+            {visible.some(f => f.practice) && <strong className="practice-note">T · {visible.filter(f => f.practice).length} fictional shelters. Do not travel to test pins.</strong>}
+            {kind !== 'Hospital' && !visible.some(f => f.kind === 'Shelter' && !f.practice) &&
+              <p>No shelter locations confirmed for this area.</p>}
+            <small>Directory only. Check availability before travelling.</small>
+            {!!visible.length && <details><summary>Find a facility</summary>
+              {visible.map(f => <p key={f.id}><button className="secondary" onClick={() => setSelectedId({id:'facility-'+f.id})}>{f.name} · {f.district}</button></p>)}
+            </details>}
+          </>}
         </section><section className="panel"><h2>Verified incidents <span className="map-count">{matching.length}</span></h2>
           {matching.length ? <ul className="clean-list">{matching.map(alert => (
             <li className="map-result" key={alert.id}>

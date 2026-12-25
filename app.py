@@ -1,5 +1,6 @@
 """DMEAS incident and alert service."""
 import argparse
+import csv
 import services
 import operations
 from contextlib import closing
@@ -66,6 +67,13 @@ def initialize(db):
             if name not in columns:
                 db.execute(f"ALTER TABLE incidents ADD COLUMN {name} {declaration}")
         services.migrate(db)
+        # Keep inactive rows as tombstones when administrators remove a listing.
+        with (ROOT / "hospitals.csv").open(encoding="utf-8") as source:
+            for row in csv.DictReader(source):
+                db.execute("""INSERT INTO facilities(name,kind,district,lat,lng,source)
+                    SELECT :name,'Hospital',:district,:lat,:lng,:source
+                    WHERE NOT EXISTS (SELECT 1 FROM facilities WHERE source=:source
+                    OR (kind='Hospital' AND district=:district AND name=:name))""", row)
         db.execute("CREATE INDEX IF NOT EXISTS incidents_by_owner ON incidents (owner_id)")
         db.execute("CREATE INDEX IF NOT EXISTS incidents_by_team ON incidents (assigned_team_id)")
 
@@ -244,7 +252,7 @@ class Request:
 
     def do_POST(self):
         path = self.path
-        match = re.fullmatch(r"/api/incidents/([0-9]{1,18})/(verify|reject|dispatch|reassign|control|close|acknowledge|progress)", path)
+        match = re.fullmatch(r"/api/incidents/([0-9]{1,18})/(pin|verify|reject|dispatch|reassign|control|close|acknowledge|progress)", path)
         admin = path.removeprefix("/api/admin/") if path.startswith("/api/admin/") else None
         if path != "/api/incidents" and path not in AUTH_ROUTES and not match and admin not in ADMIN_ACTIONS and path not in services.POST:
             self.send_data(404, {"error": "Action not found."})
@@ -291,6 +299,9 @@ class Request:
 
     def account_action(self, db, path, data, token):
         if path == "/api/logout":
+            user = session_account(db, token)
+            if user:
+                record_audit(db, user, "Signed out", user["role"])
             end_session(db, token)
             return 200, {"account": None}, session_cookie(secure=bool(self.public_origin))
         if path == "/api/register":
@@ -302,6 +313,7 @@ class Request:
             account = authenticate(db, data)
             if account is None:
                 return 401, {"error": "Email or password is incorrect."}, None
+        record_audit(db, account, "Registered" if path == "/api/register" else "Signed in", account["role"])
         cookie = start_session(db, account["id"], token, secure=bool(self.public_origin))
         return (201 if path == "/api/register" else 200), {"account": account}, cookie
 
@@ -328,7 +340,7 @@ class Request:
         description = required(data, "description", 1000)
         if category not in CATEGORIES or severity not in SEVERITIES:
             raise ValueError("Choose a valid category and severity.")
-        district = lookup_choice(data, "district", DISTRICTS) if data.get("district") else None
+        district = lookup_choice(data, "district", DISTRICTS)
         photos = photos_from(data)
         status, created = "Pending verification", now()
         incident = db.execute(
@@ -355,6 +367,19 @@ class Request:
         status = NEXT.get((row["status"], action))
         if action == "reassign" and row["status"] in {"Response dispatched", "Under control"}:
             status = row["status"]
+        if action == "pin" and row["status"] in ("Verified", "Response dispatched", "Under control"):
+            latitude, longitude = position(data)
+            try:
+                radius = float(data.get("radius") or 0)
+            except (TypeError, ValueError, OverflowError):
+                raise ValueError("Invalid affected radius.") from None
+            if latitude is None or not 0 <= radius <= 100:
+                raise ValueError("Select a public pin and a radius up to 100 km.")
+            db.execute("UPDATE incidents SET public_lat=?,public_lng=?,radius=? WHERE id=?",
+                       (latitude, longitude, radius, incident))
+            record_history(db, incident, "Map updated", "Officer updated the public location.", actor=account["id"])
+            record_audit(db, account, "Map updated", reference(row))
+            return 200, {"id": incident, "status": row["status"]}
         if status is None:
             return 409, {"error": "This action is unavailable at the current stage."}
         history_status = status
@@ -374,7 +399,7 @@ class Request:
             db.execute("""UPDATE incidents SET safety=?, affected_area=?, public_lat=?, public_lng=?,
                         published=?, radius=?, district=? WHERE id=?""",
                        (note, area, latitude, longitude, now(),radius,district,incident))
-            services.broadcast(db,district,f"{row['severity']} {row['category']} · {area} · {note}",row['owner_id'])
+            services.broadcast(db,district,f"{row['severity']} {row['category']} · {area} · {note}",row['owner_id'], latitude, longitude, radius)
             db.execute("INSERT INTO notification_events (incident_id,event,created) VALUES (?,?,?)",
                        (incident, "Published in-app alert", now()))
         elif action in {"dispatch", "reassign"}:
@@ -402,8 +427,10 @@ class Request:
         if action == 'verify':
             body += f" · {area} · {note}"
         services.notify(db,row['owner_id'],body,incident)
-        if action in ('dispatch','reassign'):
-            services.staff(db,incident,account['id'],body)
+        services.staff(db,incident,account['id'],body)
+        if action in ('dispatch','control','close'):
+            services.broadcast(db,row['district'],f"{body} · {row['category']} · {row['affected_area']}",
+                               row['owner_id'],row['public_lat'],row['public_lng'],row['radius'])
         record_audit(db, account, history_status, reference({"id": incident, "created": row["created"]}))
         return 200, {"id": incident, "status": status}
 
@@ -469,8 +496,10 @@ def main():
             except (ValueError, UnicodeError) as error:
                 parser.error(str(error))
             with db:
-                if create_account(db, email, password, role, args.incident_access) is None:
+                created = create_account(db, email, password, role, args.incident_access)
+                if created is None:
                     parser.error("This email already has an account.")
+                record_audit(db, created, "CLI account provisioned", role)
             print(f"{label} account created for {email}.")
             return
     with make_server("127.0.0.1", args.port, application, server_class=LocalServer) as server:

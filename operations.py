@@ -175,6 +175,17 @@ def admin_action(db, action, data, actor):
         return 201, {"message": f"Created {role} account for {email}."}
     if action == "accounts":
         return change_account(db, data, actor)
+    if action == "routing" and data.get("fill") == "missing":
+        team = positive_id(data, "team_id")
+        if not db.execute("SELECT 1 FROM teams WHERE id=?", (team,)).fetchone():
+            raise ValueError("Choose a team.")
+        count = db.executemany("INSERT OR IGNORE INTO routing_rules VALUES (?,?,?)",
+            ((d, c, team) for d in DISTRICTS for c in CATEGORIES)).rowcount
+        db.execute("""UPDATE incidents SET route_team=(SELECT team_id FROM routing_rules
+            WHERE district=incidents.district AND category=incidents.category)
+            WHERE route_team IS NULL AND status='Pending verification'""")
+        record_audit(db, actor, "Routing gaps filled", f"{count} rules · team {team}")
+        return 200, {"message": f"Added {count} rules. Existing rules preserved."}
     if action == "routing":
         district = lookup_choice(data, "district", DISTRICTS)
         category = lookup_choice(data, "category", CATEGORIES)

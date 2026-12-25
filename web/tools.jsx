@@ -55,12 +55,22 @@ export function Recovery({ token }) {
 
 export function Profile({ me, districts, refresh, account }) {
   const {profile, channels, pushKey} = me;
+  const [watch, setWatch] = useState(() => profile.watch_lat == null ? null :
+    {lat:profile.watch_lat,lng:profile.watch_lng});
   return <><Heading title="My profile" subtitle={account.email} />
     <div className="columns"><section className="panel"><h2>Contact and alerts</h2>
       <Submit path="profile" label="Save preferences" after={refresh}>
         <label>Full name<input name="name" required maxLength={100} defaultValue={profile.name} /></label>
         <label>Mobile number<input type="tel" name="mobile" placeholder="077 123 4567" defaultValue={profile.mobile} /></label>
         <District districts={districts} value={profile.district} />
+        {account.role === 'civilian' && <details>
+          <summary>Additional alert location {watch && '· selected'}</summary>
+          <p>Save a point to also receive alerts whose radius covers it, even outside your district. Coordinates are stored with your profile.</p>
+          <PinPicker value={watch} onChange={setWatch} />
+          {watch && <button type="button" className="secondary" onClick={() => setWatch(null)}>Clear point</button>}
+          <input type="hidden" name="public_lat" value={watch?.lat ?? ''} />
+          <input type="hidden" name="public_lng" value={watch?.lng ?? ''} />
+        </details>}
         <p className="muted">Your inbox receives district alerts and report updates. Choose additional channels below.</p>
         {Object.entries({mail:'Email',sms:'SMS',push:'Browser push'}).map(([key,title]) => {
           const available = channels[key] && (key !== 'push' || ('PushManager' in window && 'serviceWorker' in navigator));
@@ -97,7 +107,7 @@ export function Coordination({ incident, refresh }) {
 export function Community({ facilities, data, districts, refresh, officer }) {
   const [pin,setPin] = useState(null);
   const items = facilities ? data.facilities : data.announcements;
-  return <section className="panel"><h2>{facilities ? 'Available facilities' : 'Emergency announcements'}</h2>
+  return <section className="panel"><h2>{facilities ? 'Facility directory' : 'Emergency announcements'}</h2>
     {(facilities || officer) && <Submit path={facilities ? 'facility' : 'announce'} label={facilities ? 'Add confirmed location' : 'Publish announcement'}
       extra={facilities && pin ? {public_lat:pin.lat,public_lng:pin.lng} : {}} after={() => {setPin(null);return refresh();}} clear>
       <District districts={districts} />

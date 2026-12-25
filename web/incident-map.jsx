@@ -66,9 +66,20 @@ export function IncidentMap({ alerts, selectedId, facilities = noFacilities }) {
     });
     for (const facility of facilities) {
       const label = document.createElement('strong');
-      label.textContent = facility.kind + ' · ' + facility.name;
-      const icon = L.divIcon({className:'facility-icon '+facility.kind.toLowerCase(),html:facility.kind[0],iconSize:[24,24]});
-      L.marker([facility.lat,facility.lng],{icon,title:label.textContent}).addTo(layer).bindPopup(label);
+      label.textContent = facility.kind + ' · ' + facility.name + ' · ' + facility.district;
+      const popup = document.createElement('div');
+      popup.append(label, document.createElement('br'), facility.practice ? 'Fictional point. Do not travel here.' : 'Availability unconfirmed.');
+      if (facility.source) {
+        const link = document.createElement('a');
+        link.href = facility.source;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        link.textContent = 'OpenStreetMap record';
+        popup.append(document.createElement('br'), link);
+      }
+      const icon = L.divIcon({className:'facility-icon '+facility.kind.toLowerCase()+(facility.practice ? ' practice' : ''),html:facility.practice ? 'T' : facility.kind[0],iconSize:[24,24]});
+      const marker = L.marker([facility.lat,facility.lng],{icon,title:label.textContent, zIndexOffset:-500}).addTo(layer).bindPopup(popup);
+      markers.current.set('facility-'+facility.id, marker);
     }
     if (points.length || facilities.length) {
       map.fitBounds([...points.map(item => [item.public_lat, item.public_lng]), ...facilities.map(item => [item.lat,item.lng])], { padding: [24, 24], maxZoom: 10, animate: false });
@@ -86,6 +97,7 @@ export function IncidentMap({ alerts, selectedId, facilities = noFacilities }) {
 
   return (
     <div className="map-container">
+      {facilities.some(f => f.practice) && <div className="practice-note">Practice layer active · T pins are fictional</div>}
       <div className="incident-map" ref={container} role="region" aria-label="Map of published incident locations" />
       {tilesFailed && <p className="muted" role="status">The map background is unavailable. The incident list is still available.</p>}
     </div>
@@ -99,11 +111,13 @@ export function PinPicker({ value, onChange }) {
   const change = useRef(onChange);
   change.current = onChange;
   useEffect(() => {
-    const instance = L.map(container.current,{scrollWheelZoom:false}).setView(center,7);
+    const instance = L.map(container.current,{scrollWheelZoom:true}).setView(center,7);
     map.current = instance;
     L.tileLayer(tiles,{attribution,maxZoom:19}).addTo(instance);
     instance.on('click', e => change.current(e.latlng));
-    return () => instance.remove();
+    const resize = new ResizeObserver(() => instance.invalidateSize());
+    resize.observe(container.current);
+    return () => { resize.disconnect(); instance.remove(); };
   },[]);
   useEffect(() => {
     marker.current?.remove();

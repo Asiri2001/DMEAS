@@ -1,0 +1,26 @@
+district,name,lat,lng,source
+Ampara,Ampara Hospital,7.299241,81.690098,https://www.openstreetmap.org/way/1565276028
+Anuradhapura,Anuradhapura Teaching Hospital,8.325392,80.413173,https://www.openstreetmap.org/way/102371565
+Badulla,"Provincial General Hospital, Badulla",6.991806,81.052077,https://www.openstreetmap.org/way/1229701727
+Batticaloa,Batticaloa Teaching Hospital,7.707483,81.690667,https://www.openstreetmap.org/way/232761550
+Colombo,National Hospital of Sri Lanka,6.917972,79.867188,https://www.openstreetmap.org/way/355252669
+Galle,Karapitiya Hospital,6.066531,80.225721,https://www.openstreetmap.org/way/151406006
+Gampaha,North Colombo Teaching Hospital,7.02946,79.924732,https://www.openstreetmap.org/way/287215555
+Hambantota,District General Hospital Hambantota,6.156887,81.109939,https://www.openstreetmap.org/way/539159086
+Jaffna,Jaffna Teaching Hospital,9.666432,80.012708,https://www.openstreetmap.org/node/5185617923
+Kalutara,Teaching Hospital Kalutara,6.563063,79.985243,https://www.openstreetmap.org/node/1823709276
+Kandy,The National Hospital Kandy,7.286162,80.631386,https://www.openstreetmap.org/way/572962990
+Kegalle,Teaching Hospital Kegalle,7.247499,80.345705,https://www.openstreetmap.org/node/3220016706
+Kilinochchi,District General Hospital Killinochchi,9.372744,80.411428,https://www.openstreetmap.org/node/2152832489
+Kurunegala,Kurunegala Teaching Hospital,7.478426,80.359701,https://www.openstreetmap.org/way/303472159
+Mannar,"District General Hospital, Mannar",8.981355,79.902882,https://www.openstreetmap.org/node/3424999527
+Matale,Matale Base Hospital,7.462055,80.625224,https://www.openstreetmap.org/way/495870313
+Matara,Matara General Hospital (SP),5.947978,80.549548,https://www.openstreetmap.org/way/362364038
+Monaragala,Wellawaya Base Hospital,6.730289,81.098415,https://www.openstreetmap.org/way/498013266
+Mullaitivu,Divisional Hospital Oddusuddan,9.162782,80.660477,https://www.openstreetmap.org/node/4124124130
+Nuwara Eliya,Nuwara Eliya General Hospital,6.974109,80.780312,https://www.openstreetmap.org/node/873842128
+Polonnaruwa,Polonnaruwa Hospital,7.943611,81.009483,https://www.openstreetmap.org/way/276745101
+Puttalam,Base Hospital Puttalam,8.027781,79.838836,https://www.openstreetmap.org/node/10247906260
+Ratnapura,Ratnapura Teaching Hospital,6.687145,80.392499,https://www.openstreetmap.org/node/1994920168
+Trincomalee,"General Hospital, Trincomalee",8.564053,81.240094,https://www.openstreetmap.org/way/108344847
+Vavuniya,Vavuniya General Hospital,8.761933,80.499731,https://www.openstreetmap.org/way/699018543

@@ -125,7 +125,7 @@ function Teams({ data, onSave }) {
 }
 
 function Routing({ data, onSave }) {
-  const teams = new Map(data.teams.map(team => [team.id, team.name]));
+  const teams = new Map(data.teams.map(team => [team.id, team.agency + " · " + team.name]));
   return (
     <div className="columns">
       <section className="panel">
@@ -135,6 +135,16 @@ function Routing({ data, onSave }) {
         ))}</ul> : <p className="muted">No routing rules have been added.</p>}
       </section>
       <section className="panel">
+        <h2>District coverage</h2>
+        <p>{data.rules.length} of {data.districts.length * categories.length} routes configured</p>
+        {data.rules.length < data.districts.length * categories.length &&
+          <AdminForm action="routing" onSave={onSave} button="Fill missing routes">
+            <input type="hidden" name="fill" value="missing" />
+            <label>Team for all uncovered districts and hazards
+              <select name="team_id" required defaultValue=""><option value="">Choose team</option><TeamOptions teams={data.teams} /></select>
+            </label>
+            <p>Officers on this team will see pending reports for these routes. Existing rules stay in place.</p>
+          </AdminForm>}
         <h2>Set a routing rule</h2>
         {data.teams.length ? <AdminForm action="routing" onSave={onSave} button="Save rule">
           <label>District<select name="district" defaultValue="" required>
