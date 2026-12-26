@@ -405,17 +405,19 @@ class Request:
             db.execute("INSERT INTO notification_events (incident_id,event,created) VALUES (?,?,?)",
                        (incident, "Published in-app alert", now()))
         elif action in {"dispatch", "reassign"}:
-            team_id = positive_id(data, "team_id") if "team_id" in data or action == "reassign" else None
-            if account["team_id"] and team_id not in {
-                t["id"] for t in team_catalog(db, account["team_id"])["teams"]
-            }:
+            if account["team_id"] and "team_id" not in data:
                 return 403, {"error": "Dispatch requires a team in your agency."}
-            if team_id is not None:
-                team = db.execute("SELECT a.name || ' · ' || t.name AS name FROM teams t JOIN agencies a ON t.agency_id=a.id WHERE t.id=?", (team_id,)).fetchone()
-                if team is None:
-                    raise ValueError("Select an existing response team.")
-            team_name = team["name"] if team_id is not None else required(data, "team", 1000)
-            instructions = required(data, "instructions", 1000) if team_id is not None else None
+            team_id = positive_id(data, "team_id")
+            teams = team_catalog(db, account["team_id"])["teams"]
+            team = next((t for t in teams if t["id"] == team_id), None)
+            if not team:
+                return 403, {"error": "Select an authorised team."}
+            if not team["responders"]:
+                raise ValueError("Choose a team with a responder account before dispatch.")
+            if action == "reassign" and team_id == row["assigned_team_id"]:
+                raise ValueError("Select a different team for reassignment.")
+            team_name = f"{team['agency']} · {team['name']}"
+            instructions = required(data, "instructions", 1000)
             db.execute("UPDATE incidents SET team=?, assigned_team_id=?, dispatch_instructions=?, "
                        "acknowledged_at=NULL WHERE id=?", (team_name, team_id, instructions, incident))
             note = team_name
@@ -448,12 +450,14 @@ class Request:
         if action == "acknowledge":
             if row["acknowledged_at"] is None:
                 db.execute("UPDATE incidents SET acknowledged_at=? WHERE id=?", (now(), incident))
+                services.staff(db, incident, account["id"], f"Assignment acknowledged on report #{incident}.")
                 record_history(db, incident, "Assignment acknowledged", "Response team acknowledged the assignment.", actor=account["id"])
                 record_audit(db, account, "Assignment acknowledged", reference({"id": incident, "created": row["created"]}))
             return 200, {"message": "Assignment acknowledged."}
         if row["acknowledged_at"] is None:
             return 409, {"error": "Acknowledge the assignment before logging progress."}
         record_history(db, incident, "Progress update", required(data, "note", 1000), actor=account["id"])
+        services.staff(db, incident, account["id"], f"Progress update on report #{incident}.")
         record_audit(db, account, "Response progress logged", reference({"id": incident, "created": row["created"]}))
         return 200, {"message": "Progress update recorded."}
 
@@ -481,12 +485,27 @@ def main():
     roles = parser.add_mutually_exclusive_group()
     roles.add_argument("--create-officer", metavar="EMAIL", help="create an authority officer account and exit")
     roles.add_argument("--create-admin", metavar="EMAIL", help="create an administrator account and exit")
+    roles.add_argument("--rotate-password", metavar="EMAIL", help="change a password and revoke existing sessions")
     parser.add_argument("--incident-access", action="store_true", help="allow the new administrator to view incidents")
     args = parser.parse_args()
     if args.incident_access and not args.create_admin:
         parser.error("--incident-access requires --create-admin.")
     application = create_application(args.db)
     with closing(sqlite3.connect(args.db)) as db:
+        if args.rotate_password:
+            password = getpass("New password: ")
+            if password != getpass("Confirm password: "):
+                parser.error("Passwords do not match.")
+            with db:
+                row = db.execute("SELECT id FROM accounts WHERE email=?", (args.rotate_password.strip().lower(),)).fetchone()
+                if not row:
+                    parser.error("Account not found.")
+                try:
+                    services.set_password(db, row[0], password, action="Password rotated from local console")
+                except ValueError as error:
+                    parser.error(str(error))
+            print("Password updated. Sessions and recovery links revoked.")
+            return
         if args.create_officer or args.create_admin:
             role = "admin" if args.create_admin else "officer"
             label = "Administrator" if args.create_admin else "Authority officer"

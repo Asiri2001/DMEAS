@@ -52,6 +52,7 @@ POST = {
         "withdraw",
         "facility",
         "remove-facility",
+        "availability",
         "message",
         "share",
     )
@@ -62,7 +63,7 @@ GET = {"/api/community", "/api/me"}
 def migrate(db):
     for table, fields in {
         "profiles": {"watch_lat":"REAL", "watch_lng":"REAL"},
-        "facilities": {"source":"TEXT"},
+        "facilities": {"source":"TEXT", "availability":"TEXT", "checked":"TEXT", "expires":"TEXT"},
         "history": {"actor_id": "INTEGER REFERENCES accounts(id)"},
         "incidents": {"route_team": "INTEGER REFERENCES teams(id)", "radius": "REAL", "published": "TEXT"},
     }.items():
@@ -104,7 +105,9 @@ def rows(db, sql, params=()):
 
 def community(db):
     return {
-        "facilities": rows(db, "SELECT * FROM facilities WHERE active=1 ORDER BY name"),
+        "facilities": rows(db, """SELECT id,name,kind,district,lat,lng,source,checked,expires,
+            CASE WHEN expires > ? THEN availability ELSE NULL END AS availability
+            FROM facilities WHERE active=1 ORDER BY name""", (now(),)),
         "announcements": rows(
             db,
             "SELECT id,district,body,created FROM announcements WHERE withdrawn IS NULL ORDER BY id DESC",
@@ -183,7 +186,7 @@ def staff(db, incident, sender, body):
         notify(db, row[0], body, incident)
 
 
-def set_password(db, uid, password):
+def set_password(db, uid, password, *, action="Password changed"):
     validate_password(password)
     salt = secrets.token_bytes(16)
     db.execute(
@@ -191,7 +194,7 @@ def set_password(db, uid, password):
     )
     db.execute("DELETE FROM sessions WHERE account_id=?", (uid,))
     db.execute("DELETE FROM resets WHERE account_id=?", (uid,))
-    record_audit(db, {"id": uid}, "Password changed", "Account")
+    record_audit(db, {"id": uid}, action, "Account")
 
 
 def recovery(db, path, data, origin):
@@ -306,6 +309,18 @@ def action(db, path, data, account, origin, position):
             )
             broadcast(db, district, f"{district} · {body}")
             record_audit(db, account, "Announcement published", district)
+    elif path == "/api/availability":
+        if role != "admin":
+            return denied
+        key = positive_id(data, "id")
+        state = lookup_choice(data, "availability", ("Accepting evacuees", "Full", "Closed", "Unconfirmed"))
+        duration = lookup_choice(data, "hours", ("1", "3", "6", "12", "24"))
+        checked = datetime.now(timezone.utc)
+        expires = (checked + timedelta(hours=int(duration))).isoformat() if state != "Unconfirmed" else None
+        if not db.execute("""UPDATE facilities SET availability=?, checked=?, expires=?
+            WHERE id=? AND kind='Shelter' AND active=1""", (state, checked.isoformat(), expires, key)).rowcount:
+            raise ValueError("Select an active shelter.")
+        record_audit(db, account, "Shelter availability", f"#{key} · {state} · {duration}h")
     elif path in ("/api/facility", "/api/remove-facility"):
         if role != "admin":
             return denied

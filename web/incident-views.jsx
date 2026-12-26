@@ -260,27 +260,25 @@ function VerificationForm({ incident, pending, submit, districts }) {
 }
 
 function DispatchForm({ incident, catalog, pending, reassign, submit }) {
-  const { teams, rules } = catalog;
-  const suggested = rules.find(rule => rule.district === incident.district && rule.category === incident.category);
+  const { rules } = catalog;
+  const teams = catalog.teams.filter(t => t.responders > 0 && (!reassign || t.id !== incident.assigned_team_id));
+  const suggested = rules.find(rule => rule.district === incident.district && rule.category === incident.category && teams.some(t => t.id === rule.team_id));
   function dispatch(event) {
     event.preventDefault();
     const data = Object.fromEntries(new FormData(event.currentTarget));
     if (data.team_id) data.team_id = Number(data.team_id);
     return submit(reassign ? 'reassign' : 'dispatch', data);
   }
-  if (reassign && !teams.length) return null;
+  if (!teams.length) return reassign ? <p>No other staffed team in this agency.</p> :
+    <p role="alert">No staffed team available. Ask an administrator to add a responder or contact a national officer.</p>;
   return (
     <form onSubmit={dispatch}>
-      {teams.length ? (
-        <>
           <label>Response team<select name="team_id" defaultValue={reassign ? '' : suggested?.team_id ?? ''} required>
             <option value="">Select a team</option>
-            {teams.map(team => <option key={team.id} value={team.id}>{team.agency} · {team.name}</option>)}
+            {teams.map(team => <option key={team.id} value={team.id}>{team.agency} · {team.name} ({team.responders} {team.responders === 1 ? 'responder' : 'responders'})</option>)}
           </select></label>
-          {suggested && !reassign && <p className="muted">The routing rule suggests {teams.find(team => team.id === suggested.team_id)?.name}.</p>}
+          {suggested && !reassign && <p className="muted">The routing rule suggests {teams.find(team => team.id === suggested.team_id)?.agency}.</p>}
           <label>Dispatch instructions<textarea name="instructions" maxLength={1000} required /></label>
-        </>
-      ) : <label>Response team<input name="team" maxLength={160} required /></label>}
       <button disabled={pending}>{reassign ? 'Reassign team' : 'Dispatch team'}</button>
     </form>
   );
@@ -288,7 +286,8 @@ function DispatchForm({ incident, catalog, pending, reassign, submit }) {
 
 function DecisionForms({ incident, catalog, onAction }) {
   const [pending, setPending] = useState(false);
-  const [point, setPoint] = useState(null);
+  const [point, setPoint] = useState(() => hasPublicPin(incident)
+    ? {lat: incident.public_lat, lng: incident.public_lng} : null);
   const controls = actions[incident.status] ?? [];
   if (!controls.length) return null;
 
@@ -305,6 +304,9 @@ function DecisionForms({ incident, catalog, onAction }) {
   return (
     <section className="panel">
       <h2>{verificationPending(incident) ? 'Verification decision' : 'Response update'}</h2>
+      {incident.assigned_team_id && catalog.teams.some(t => t.id === incident.assigned_team_id && !t.responders) &&
+        <p role="alert">No responder account is assigned to this team. Reassign the incident to a staffed team.</p>}
+      {!verificationPending(incident) && !hasPublicPin(incident) && <p>Public location pending. Publish only confirmed coordinates.</p>}
       {!verificationPending(incident) && <details>
         <summary>Update public map location</summary>
         <form onSubmit={event => {
@@ -578,9 +580,9 @@ export function LiveMap({ alerts, facilities, districts }) {
             <p className="muted">{visible.length} facilities · H Hospital · S Shelter</p>
             {kind !== 'Hospital' && !visible.some(f => f.kind === 'Shelter') &&
               <p>No shelter locations confirmed for this area.</p>}
-            <small>Directory only. Check availability before travelling.</small>
+            <small>Connector lines indicate the exact facility location. Check availability before travelling.</small>
             {!!visible.length && <details><summary>Find a facility</summary>
-              {visible.map(f => <p key={f.id}><button className="secondary" onClick={() => setSelectedId({id:'facility-'+f.id})}>{f.name} · {f.district}</button></p>)}
+              {visible.map(f => <p key={f.id}><button className="secondary" onClick={() => setSelectedId({id:'facility-'+f.id})}>{f.name} · {f.district}{f.kind === 'Shelter' && ' · ' + (f.availability || 'Unconfirmed')}</button></p>)}
             </details>}
           </>}
         </section><section className="panel"><h2>Verified incidents <span className="map-count">{matching.length}</span></h2>
@@ -589,7 +591,7 @@ export function LiveMap({ alerts, facilities, districts }) {
               <SeverityBadge severity={alert.severity} /><a href={`#alert/${alert.id}`}>{alert.category} alert</a>
               <p>{alert.affected_area || alert.reference}</p>
               {hasPublicPin(alert) ? <button className="secondary" type="button"
-                onClick={() => setSelectedId({ id: alert.id })}>Show on map</button> : <small>Location pin unavailable</small>}
+                onClick={() => setSelectedId({ id: alert.id })}>Show on map</button> : <small>Awaiting confirmed coordinates</small>}
             </li>
           ))}</ul> : <p className="muted">{alerts.length ? "No active alerts match these filters." : "There are no active public alerts."}</p>}
         </section></div>

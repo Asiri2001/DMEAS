@@ -9,6 +9,49 @@ const attribution = '&copy; <a href="https://www.openstreetmap.org/copyright">Op
 
 export const hasPublicPin = alert => Number.isFinite(alert.public_lat) && Number.isFinite(alert.public_lng);
 
+// Preserve geographic positions. Offset only overlapping labels and draw a
+// connector to the actual point. Recalculate screen-space collisions on zoom.
+function arrangeFacilities(map, layer, points, labels) {
+  const connectors = L.layerGroup().addTo(layer);
+  function layout() {
+    connectors.clearLayers();
+    const occupied = points.map(p => map.latLngToLayerPoint([p.public_lat, p.public_lng]));
+    const centre = map.latLngToLayerPoint(map.getCenter());
+    for (const { marker, facility } of labels) {
+      const origin = map.latLngToLayerPoint(marker.getLatLng());
+      let target = origin;
+      const heading = Math.atan2(centre.y - origin.y, centre.x - origin.x);
+      for (let i = 0; occupied.some(p => p.distanceTo(target) < 35); i++) {
+        const angle = heading + (i % 8) * Math.PI / 4;
+        const distance = 38 * (1 + Math.floor(i / 8));
+        target = origin.add(L.point(Math.cos(angle), Math.sin(angle)).multiplyBy(distance).round());
+      }
+      occupied.push(target);
+      const offset = target.subtract(origin);
+      const anchor = L.point(12, 12).subtract(offset);
+      if (!marker.options.icon.options.iconAnchor.equals(anchor)) {
+        marker.setIcon(facilityIcon(facility, anchor));
+      }
+      if (!target.equals(origin)) {
+        L.polyline([marker.getLatLng(), map.layerPointToLatLng(target)], {
+          color: '#385b72', opacity: 0.85, weight: 1.5, interactive: false,
+        }).addTo(connectors);
+      }
+    }
+  }
+  layout();
+  map.on('zoomend resize', layout);
+  return () => map.off('zoomend resize', layout);
+}
+
+function facilityIcon(facility, iconAnchor = L.point(12, 12)) {
+  return L.divIcon({
+    className: 'facility-icon ' + facility.kind.toLowerCase(),
+    html: facility.kind[0], iconSize: [24, 24], iconAnchor,
+    popupAnchor: L.point(12, 0).subtract(iconAnchor),
+  });
+}
+
 const noFacilities = [];
 export function IncidentMap({ alerts, selectedId, facilities = noFacilities }) {
   const container = useRef(null);
@@ -64,11 +107,15 @@ export function IncidentMap({ alerts, selectedId, facilities = noFacilities }) {
       }).bindPopup(element).addTo(layer);
       markers.current.set(alert.id, marker);
     });
+    const labels = [];
     for (const facility of facilities) {
       const label = document.createElement('strong');
       label.textContent = facility.kind + ' · ' + facility.name + ' · ' + facility.district;
       const popup = document.createElement('div');
-      popup.append(label, document.createElement('br'), 'Availability unconfirmed.');
+      const status = facility.availability && Date.parse(facility.expires) > Date.now()
+        ? facility.availability + ' · Until ' + new Date(facility.expires).toLocaleString('en-LK', {timeZone:'Asia/Colombo'}) + ' (Colombo)'
+        : 'Availability unconfirmed.';
+      popup.append(label, document.createElement('br'), status);
       if (facility.source) {
         const link = document.createElement('a');
         link.href = facility.source;
@@ -77,8 +124,9 @@ export function IncidentMap({ alerts, selectedId, facilities = noFacilities }) {
         link.textContent = 'OpenStreetMap record';
         popup.append(document.createElement('br'), link);
       }
-      const icon = L.divIcon({className:'facility-icon '+facility.kind.toLowerCase(),html:facility.kind[0],iconSize:[24,24]});
+      const icon = facilityIcon(facility);
       const marker = L.marker([facility.lat,facility.lng],{icon,title:label.textContent, zIndexOffset:-500}).addTo(layer).bindPopup(popup);
+      labels.push({marker, facility});
       markers.current.set('facility-'+facility.id, marker);
     }
     if (points.length || facilities.length) {
@@ -86,6 +134,7 @@ export function IncidentMap({ alerts, selectedId, facilities = noFacilities }) {
     } else {
       map.setView(center, 7, { animate: false });
     }
+    return arrangeFacilities(map, layer, points, labels);
   }, [alerts, facilities]);
 
   useEffect(() => {

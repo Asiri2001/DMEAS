@@ -33,3 +33,44 @@ class StaffTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 operations.admin_action(self.db, "staff", dict(self.data, **change), self.admin)
         self.assertIsNone(accounts.authenticate(self.db, self.data))
+
+
+class DispatchSafetyTest(unittest.TestCase):
+    def setUp(self):
+        self.db = sqlite3.connect(":memory:")
+        self.addCleanup(self.db.close)
+        self.db.row_factory = sqlite3.Row
+        app.initialize(self.db)
+        self.officer = accounts.create_account(self.db, "officer@example.test", "temporary-test-password", "officer")
+        self.admin = accounts.create_account(self.db, "admin@example.test", "temporary-test-password", "admin")
+        self.request = app.Request({"PATH_INFO": "/"}, None, None, None)
+        self.db.execute("""INSERT INTO incidents(title,category,severity,location,description,status,created,district)
+            VALUES('Incident','Road emergency','High','Kandy','Report','Verified','2026-12-01','Kandy')""")
+
+    def test_staffing_required_throughout_assignment(self):
+        dispatch = dict(team_id=1, instructions="Review report")
+        with self.assertRaisesRegex(ValueError, "responder"):
+            self.request.update_incident(self.db, 1, "dispatch", dispatch, self.officer)
+        user = accounts.create_account(self.db, "team@example.test", "temporary-test-password", "responder")
+        self.db.execute("UPDATE accounts SET team_id=1 WHERE id=?", (user["id"],))
+        self.assertEqual(self.request.update_incident(self.db, 1, "dispatch", dispatch, self.officer)[0], 200)
+        with self.assertRaisesRegex(ValueError, "last responder"):
+            operations.change_account(self.db, dict(account_id=user["id"], role="civilian"), self.admin)
+        with self.assertRaisesRegex(ValueError, "different team"):
+            self.request.update_incident(self.db, 1, "reassign", dispatch, self.officer)
+        self.assertEqual(self.db.execute("SELECT assigned_team_id FROM incidents").fetchone()[0], 1)
+
+    def test_shelter_expiry_and_permissions(self):
+        import services
+        self.db.execute("INSERT INTO facilities(name, kind, district, lat, lng) VALUES('Centre','Shelter','Galle',6,80)")
+        key = self.db.execute("SELECT last_insert_rowid()").fetchone()[0]
+        data = dict(id=key, availability="Full", hours="1")
+        def change(actor):
+            return services.action(self.db, "/api/availability", data, actor, None, app.position)[0]
+        def availability():
+            return next(f["availability"] for f in services.community(self.db)["facilities"] if f["id"] == key)
+        self.assertEqual(change(self.officer), 403)
+        self.assertEqual(change(self.admin), 200)
+        self.assertEqual(availability(), "Full")
+        self.db.execute("UPDATE facilities SET expires='2000-01-01' WHERE id=?", (key,))
+        self.assertIsNone(availability())

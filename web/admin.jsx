@@ -110,7 +110,8 @@ function Teams({ data, onSave }) {
       </section>
       <section className="panel">
         <h2>Response teams</h2>
-        {data.teams.length ? <ul className="clean-list">{data.teams.map(team => <li key={team.id}>{team.name} · {team.agency}</li>)}</ul> :
+        {data.teams.length ? <ul className="clean-list">{data.teams.map(team => <li key={team.id}>{team.name} · {team.agency}
+          <p>{team.officers} officers · {team.responders} responders{!team.responders && ' · Dispatch unavailable'}</p></li>)}</ul> :
           <p className="muted">No response teams have been added.</p>}
         {data.agencies.length ? <AdminForm action="teams" onSave={onSave} button="Add team">
           <label>Agency<select name="agency_id" defaultValue="" required>

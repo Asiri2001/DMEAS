@@ -122,6 +122,19 @@ export function Community({ facilities, data, districts, refresh, officer }) {
     <ul className="clean-list">{items.map(item => <li key={item.id}>
       <strong>{item.district}</strong> · {facilities ? item.kind : <IncidentTime value={item.created} />}
       <p>{item.name || item.body}</p>
+      {facilities && item.kind === 'Shelter' && <details>
+        <summary>Availability · {item.availability || 'Unconfirmed'}</summary>
+        {item.availability && <p>Expires <IncidentTime value={item.expires} /></p>}
+        <Submit path="availability" extra={{id:item.id}} label="Update availability" after={refresh} clear>
+          <p>Confirm with the shelter before publishing. Status returns to unconfirmed after the chosen duration.</p>
+          <label>Current status<select name="availability" required defaultValue="">
+            <option value="">Select status</option><option>Accepting evacuees</option>
+            <option>Full</option><option>Closed</option><option>Unconfirmed</option>
+          </select></label>
+          <label>Valid for<select name="hours">{[1,3,6,12,24].map(h =>
+            <option key={h} value={h}>{h} {h === 1 ? 'hour' : 'hours'}</option>)}</select></label>
+        </Submit>
+      </details>}
       {(facilities || officer) && <Submit path={facilities ? 'remove-facility' : 'withdraw'} extra={{id:item.id}}
         label={facilities ? 'Remove from map' : 'Withdraw announcement'} after={refresh} />}
     </li>)}</ul>
