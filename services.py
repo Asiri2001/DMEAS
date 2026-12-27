@@ -63,7 +63,7 @@ GET = {"/api/community", "/api/me"}
 def migrate(db):
     for table, fields in {
         "profiles": {"watch_lat":"REAL", "watch_lng":"REAL"},
-        "facilities": {"source":"TEXT", "availability":"TEXT", "checked":"TEXT", "expires":"TEXT"},
+        "facilities": {"coordinates_source":"TEXT", "source":"TEXT", "availability":"TEXT", "checked":"TEXT", "expires":"TEXT"},
         "history": {"actor_id": "INTEGER REFERENCES accounts(id)"},
         "incidents": {"route_team": "INTEGER REFERENCES teams(id)", "radius": "REAL", "published": "TEXT"},
     }.items():
@@ -105,7 +105,7 @@ def rows(db, sql, params=()):
 
 def community(db):
     return {
-        "facilities": rows(db, """SELECT id,name,kind,district,lat,lng,source,checked,expires,
+        "facilities": rows(db, """SELECT id,name,kind,district,lat,lng,source,coordinates_source,checked,expires,
             CASE WHEN expires > ? THEN availability ELSE NULL END AS availability
             FROM facilities WHERE active=1 ORDER BY name""", (now(),)),
         "announcements": rows(

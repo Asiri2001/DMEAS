@@ -116,12 +116,19 @@ export function IncidentMap({ alerts, selectedId, facilities = noFacilities }) {
         ? facility.availability + ' · Until ' + new Date(facility.expires).toLocaleString('en-LK', {timeZone:'Asia/Colombo'}) + ' (Colombo)'
         : 'Availability unconfirmed.';
       popup.append(label, document.createElement('br'), status);
-      if (facility.source) {
+      if (facility.kind === 'Shelter' && status.startsWith('Availability')) {
+        popup.append(document.createElement('br'), 'Confirm opening with local authorities before travelling.');
+      }
+      for (const [url, title] of [
+        [facility.source, facility.kind === 'Shelter' ? 'NDRSC safety centre record' : 'OpenStreetMap record'],
+        [facility.coordinates_source, 'School coordinates']
+      ]) {
+        if (!url) continue;
         const link = document.createElement('a');
-        link.href = facility.source;
+        link.href = url;
         link.target = '_blank';
         link.rel = 'noopener noreferrer';
-        link.textContent = 'OpenStreetMap record';
+        link.textContent = title;
         popup.append(document.createElement('br'), link);
       }
       const icon = facilityIcon(facility);

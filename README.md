@@ -87,6 +87,16 @@ Each row links to its source. Way coordinates approximate the facility footprint
 Listings do not establish emergency capabilities, opening hours or bed availability.
 The app imports missing records at startup and respects administrator removals.
 
+The shelter directory in shelters.csv includes one NDRSC safety centre per district.
+20 points come from the [renovated centre layer](https://www.arcgis.com/home/item.html?id=a3179c1774bf445fba9d6cd61d9c777b).
+For Badulla, Batticaloa, Kandy, Monaragala and Nuwara Eliya, named sites in the
+[identified centre table](https://www.arcgis.com/home/item.html?id=af26b68d846544ffa853804a554bfb71)
+were matched by name and locality to the [school directory](https://www.arcgis.com/home/item.html?id=2c40919b0c5b41cc9b01e89aecfe4d37).
+Both records are linked in those popups. Points were checked against
+[geoBoundaries Sri Lanka ADM2](https://www.geoboundaries.org/api/current/gbOpen/LKA/ADM2/).
+Coordinates indicate sites, not entrances. Confirm opening and suitability with local
+authorities before travel. The directory does not establish current operating status.
+
 Administrators can add confirmed shelter locations
 under Facilities and remove stale listings. Check availability separately.
 

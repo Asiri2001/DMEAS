@@ -16,11 +16,16 @@ class DirectoryTests(unittest.TestCase):
 
     def test_district_coverage_and_removal(self):
         items = services.community(self.db)["facilities"]
-        self.assertCountEqual([r["district"] for r in items], operations.DISTRICTS)
-        self.assertTrue(all(r["kind"] == "Hospital" and r["source"] for r in items))
+        for kind in ("Hospital", "Shelter"):
+            entries = [r for r in items if r["kind"] == kind]
+            self.assertCountEqual([r["district"] for r in entries], operations.DISTRICTS)
+            self.assertTrue(all(r["source"] and not r["availability"] for r in entries))
+            self.assertTrue(all(5.8 < r["lat"] < 10 and 79 < r["lng"] < 82 for r in entries))
         self.db.execute("UPDATE facilities SET active=0 WHERE district='Galle'")
         app.initialize(self.db)
-        self.assertEqual(len(services.community(self.db)["facilities"]), 24)
+        remaining = services.community(self.db)["facilities"]
+        self.assertEqual(len(remaining), 48)
+        self.assertFalse(any(r["district"] == "Galle" for r in remaining))
 
     def test_saved_point_outside_home_district(self):
         user = accounts.create_account(self.db, "test@example.test", "temporary-test-password", "civilian")

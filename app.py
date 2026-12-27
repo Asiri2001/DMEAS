@@ -68,12 +68,14 @@ def initialize(db):
                 db.execute(f"ALTER TABLE incidents ADD COLUMN {name} {declaration}")
         services.migrate(db)
         # Keep inactive rows as tombstones when administrators remove a listing.
-        with (ROOT / "hospitals.csv").open(encoding="utf-8") as source:
-            for row in csv.DictReader(source):
-                db.execute("""INSERT INTO facilities(name,kind,district,lat,lng,source)
-                    SELECT :name,'Hospital',:district,:lat,:lng,:source
-                    WHERE NOT EXISTS (SELECT 1 FROM facilities WHERE source=:source
-                    OR (kind='Hospital' AND district=:district AND name=:name))""", row)
+        for kind, filename in (("Hospital", "hospitals.csv"), ("Shelter", "shelters.csv")):
+            with (ROOT / filename).open(encoding="utf-8") as source:
+                for row in csv.DictReader(source):
+                    db.execute("""INSERT INTO facilities(name,kind,district,lat,lng,source,coordinates_source)
+                        SELECT :name,:kind,:district,:lat,:lng,:source,:coordinates_source
+                        WHERE NOT EXISTS (SELECT 1 FROM facilities WHERE source=:source
+                        OR (kind=:kind AND district=:district AND name=:name))""",
+                        dict(row, kind=kind, coordinates_source=row.get("coordinates_source") or None))
         db.execute("CREATE INDEX IF NOT EXISTS incidents_by_owner ON incidents (owner_id)")
         db.execute("CREATE INDEX IF NOT EXISTS incidents_by_team ON incidents (assigned_team_id)")
 
