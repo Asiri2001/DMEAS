@@ -2,6 +2,8 @@
 import argparse
 import csv
 import services
+import delivery
+import push_config
 import operations
 from contextlib import closing
 from getpass import getpass
@@ -238,6 +240,8 @@ class Request:
             elif account is None:
                 self.send_data(401, {"error": "Sign in to view reports."})
             elif path == "/api/me":
+                if services.configured("push") and db.execute("SELECT 1 FROM deliveries WHERE status='Queued' AND channel='push'").fetchone():
+                    delivery.drain(self.database)
                 self.send_data(200, services.personal(db,account))
             elif path == "/api/admin":
                 if account["role"] == "admin":
@@ -309,6 +313,8 @@ class Request:
         except (ValueError, UnicodeError) as error:
             self.send_data(400, {"error": str(error)})
             return
+        if status < 300 and services.configured("push") and (path not in AUTH_ROUTES or path == "/api/register"):
+            delivery.drain(self.database)
         self.send_data(status, result, cookie=cookie)
 
     def account_action(self, db, path, data, token):
@@ -327,6 +333,9 @@ class Request:
             account = authenticate(db, data)
             if account is None:
                 return 401, {"error": "Email or password is incorrect."}, None
+        if path == "/api/register":
+            for admin in db.execute("SELECT id FROM accounts WHERE role='admin'"):
+                services.notify(db, admin[0], "New civilian account registered.")
         record_audit(db, account, "Registered" if path == "/api/register" else "Signed in", account["role"])
         cookie = start_session(db, account["id"], token, secure=bool(self.public_origin))
         return (201 if path == "/api/register" else 200), {"account": account}, cookie
@@ -376,6 +385,9 @@ class Request:
         db.execute("UPDATE incidents SET route_team=? WHERE id=?", (route_team,incident))
         record_history(db, incident, status, "Report received.", created, owner)
         record_audit(db, account, "Simulation submitted" if simulation else "Report submitted", str(incident))
+        if severity == "Critical":
+            for admin in db.execute("SELECT id FROM accounts WHERE role='admin' AND incident_access=1"):
+                services.notify(db, admin[0], f"Critical report #{incident} awaiting verification · {district}", incident)
         services.staff(db,incident,owner,f"Report #{incident} awaiting verification · {district or location}")
         return {"id": incident, "reference": reference({"id": incident, "created": created}),
                 "forwarded": bool(account.get("team_id") and route_team != account["team_id"])}
@@ -489,6 +501,7 @@ class Request:
 
 
 def create_application(database, public_origin=None):
+    push_config.configure()
     if public_origin and not re.fullmatch(r"https://[a-z0-9][a-z0-9.-]+", public_origin):
         raise ValueError("Use a public HTTPS origin without a path or trailing slash.")
     with closing(sqlite3.connect(database)) as db:

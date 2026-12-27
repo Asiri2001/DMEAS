@@ -44,6 +44,7 @@ POST = {
     "/api/" + name
     for name in (
         "profile",
+        "push",
         "password",
         "forgot",
         "reset",
@@ -126,6 +127,9 @@ def personal(db, account):
             JOIN agencies a ON a.id=t.agency_id WHERE t.id=?""", (account["team_id"],))), None),
         "profile": dict(profile) if profile else {},
         "notices": rows(db, "SELECT * FROM notices WHERE recipient=? ORDER BY id DESC LIMIT 100", (uid,)),
+        "pushStatus": next((r[0] for r in db.execute("""SELECT d.status FROM deliveries d
+            JOIN notices n ON n.id=d.notice_id WHERE n.recipient=? AND d.channel='push'
+            ORDER BY d.id DESC LIMIT 1""", (uid,))), None),
         "pushKey": os.getenv("DMEAS_VAPID_PUBLIC", ""),
         "channels": {key: configured(key) for key in ("mail", "sms", "push")},
     }
@@ -135,7 +139,7 @@ def configured(channel):
     keys = {
         "mail": ["SMTP_HOST", "SMTP_FROM"],
         "sms": ["TWILIO_SID", "TWILIO_TOKEN", "TWILIO_FROM"],
-        "push": ["VAPID_PUBLIC", "VAPID_PRIVATE", "VAPID_EMAIL"],
+        "push": ["VAPID_PUBLIC", "VAPID_PRIVATE", "VAPID_SUBJECT" if os.getenv("DMEAS_VAPID_SUBJECT") else "VAPID_EMAIL"],
     }
     return all(os.getenv("DMEAS_" + key) for key in keys[channel])
 
@@ -247,20 +251,7 @@ def save_profile(db, uid, data, position):
         mobile = "+94" + mobile[1:]
     if (mobile or data.get("sms")) and not re.fullmatch(r"\+947\d{8}", mobile):
         raise ValueError("Enter a Sri Lankan mobile number.")
-    subscription = data.get("subscription")
-    if subscription:
-        endpoint = subscription.get("endpoint") if isinstance(subscription, dict) else None
-        if not isinstance(endpoint, str) or not re.fullmatch(
-            r"https://(?:fcm\.googleapis\.com|updates\.push\.services\.mozilla\.com|web\.push\.apple\.com|[a-z0-9.-]+\.notify\.windows\.com)/[A-Za-z0-9_.:~/?=&%-]+",
-            endpoint,
-        ):
-            raise ValueError("Unsupported browser push service.")
-        db.execute(
-            "UPDATE profiles SET push=0, subscription=NULL WHERE subscription=?",
-            (json.dumps(subscription, sort_keys=True),),
-        )
-    if data.get("push") and not subscription:
-        raise ValueError("Enable push on this browser first.")
+    current = db.execute("SELECT push,subscription FROM profiles WHERE account_id=?", (uid,)).fetchone()
     db.execute(
         """INSERT OR REPLACE INTO profiles(account_id,name,mobile,district,mail,sms,push,subscription,watch_lat,watch_lng)
                   VALUES(?,?,?,?,?,?,?,?,?,?)""",
@@ -271,10 +262,41 @@ def save_profile(db, uid, data, position):
             district,
             bool(data.get("mail")),
             bool(data.get("sms")),
-            bool(data.get("push")),
-            json.dumps(subscription, sort_keys=True) if subscription else None, lat, lng,
+            current[0] if current else 0, current[1] if current else None, lat, lng,
         ),
     )
+
+
+def push_preferences(db, uid, data):
+    if data.get("disable") is True:
+        db.execute("UPDATE profiles SET push=0,subscription=NULL WHERE account_id=?", (uid,))
+        return 200, {"message": "Push disabled."}
+    if not configured("push"):
+        raise ValueError("Web Push is unavailable on this server.")
+    sub = data.get("subscription")
+    if not isinstance(sub, dict) or not re.fullmatch(
+        r"https://(?:fcm\.googleapis\.com|updates\.push\.services\.mozilla\.com|web\.push\.apple\.com|[a-z0-9.-]+\.notify\.windows\.com)/[A-Za-z0-9_.:~/?=&%-]+",
+        str(sub.get("endpoint", "")),
+    ):
+        raise ValueError("Unsupported browser push service.")
+    keys = sub.get("keys")
+    if not isinstance(keys, dict) or not all(re.fullmatch(r"[A-Za-z0-9_-]{%d}" % size, str(keys.get(k, "")))
+                                             for k, size in (("auth",22), ("p256dh",87))):
+        raise ValueError("Invalid browser subscription.")
+    limit = (datetime.now(timezone.utc) - timedelta(seconds=30)).isoformat()
+    if db.execute("SELECT 1 FROM notices WHERE recipient=? AND body=? AND created>?",
+                  (uid, "Private push notification check.", limit)).fetchone():
+        raise ValueError("Wait 30 seconds before sending another check.")
+    db.execute("""UPDATE profiles SET push=0,subscription=NULL WHERE subscription IS NOT NULL
+               AND json_extract(subscription,'$.endpoint')=?""", (sub["endpoint"],))
+    db.execute("""INSERT INTO profiles(account_id,push,subscription) VALUES(?,1,?)
+        ON CONFLICT(account_id) DO UPDATE SET push=1,subscription=excluded.subscription""",
+        (uid, json.dumps({"endpoint":sub["endpoint"], "keys":keys})))
+    notice = db.execute("INSERT INTO notices(recipient,body,created) VALUES(?,?,?)",
+                        (uid,"Private push notification check.",now())).lastrowid
+    db.execute("INSERT INTO deliveries(notice_id,channel,status,updated) VALUES(?,'push','Queued',?)",
+               (notice,now()))
+    return 200, {"message":"Subscription saved. Check the delivery status below."}
 
 
 def action(db, path, data, account, origin, position):
@@ -284,6 +306,8 @@ def action(db, path, data, account, origin, position):
         return 401, {"error": "Sign in first."}
     uid, role = account["id"], account["role"]
     denied = 403, {"error": "You do not have permission for this action."}
+    if path == "/api/push":
+        return push_preferences(db, uid, data)
     if path == "/api/profile":
         save_profile(db, uid, data, position)
         record_audit(db, account, "Profile updated", "Account")

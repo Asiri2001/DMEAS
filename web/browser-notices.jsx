@@ -56,7 +56,7 @@ export function useBrowserNotices(id, me) {
     if (!id) return;
     const controller = new AbortController();
     async function show(data) {
-      if (data?.account_id !== id || !enabled(id) || data.profile?.push) return;
+      if (data?.account_id !== id || !enabled(id) || (data.profile?.push && !data.pushStatus?.startsWith('Failed'))) return;
       const latest = data.notices[0];
       if (!latest || latest.id <= Number(localStorage.getItem(key(id)))) return;
       const registration = await navigator.serviceWorker.ready;

@@ -70,6 +70,8 @@ The inbox works with SQLite alone. Configure the same environment in the API and
 - SMS uses `DMEAS_TWILIO_SID`, `DMEAS_TWILIO_TOKEN` and `DMEAS_TWILIO_FROM`.
 - Browser push requires HTTPS or localhost, browser permission, and `python3 -m pip install pywebpush` in the worker environment. Configure `DMEAS_VAPID_PUBLIC` (URL-safe base64 public key), `DMEAS_VAPID_PRIVATE` (path to the matching private PEM), and `DMEAS_VAPID_EMAIL` (contact address). Saving push preferences associates one browser per account.
 
+For automatic Web Push, run `python3 -m pip install -r requirements.txt` and `python3 push_config.py` once in the server environment, then restart the app using that Python interpreter. The setup creates a host-specific private key under ~/.dmeas and probes provider connectivity. Keep the key private and stable. In My profile choose Enable push notifications and check the test reminder. Push drains after writes and during signed-in profile polls, with a short time budget. A dedicated worker is recommended for large queues. Failed sends remain visible in the inbox delivery status.
+
 Run `python3 delivery.py --db dmeas.sqlite3 --watch` alongside the app for background delivery. Omit `--watch` for a single queue drain. Use the actual database path for that deployment. Confirm outbound network access and worker support before enabling a hosted channel. Recovery emails are sent directly. Other messages enter the queue when an opted-in recipient receives an update. Administration → Notification delivery shows provider acceptance and failures. A provider acceptance is an acknowledgement of submission. Check the provider before resending any interrupted or failed delivery.
 
 ### Agency staff
@@ -113,4 +115,4 @@ Existing assignments and decisions remain intact.
 
 Under My profile, enable browser notifications separately on each device.
 This option checks the inbox while signed in with a tab open. Reminders omit
-incident details. External delivery requires provider configuration and a worker.
+incident details. Email and SMS require provider configuration and a worker.

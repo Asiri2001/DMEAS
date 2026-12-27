@@ -54,20 +54,22 @@ def deliver(row):
 
         webpush(
             subscription_info=json.loads(row["subscription"]),
-            data=body,
-            timeout=10,
+            data="Private notification check." if body == "Private push notification check." else "You have a new update. Open your DMEAS inbox.",
+            ttl=300,
+            timeout=4,
             vapid_private_key=setting("VAPID_PRIVATE"),
-            vapid_claims={"sub": "mailto:" + setting("VAPID_EMAIL")},
+            vapid_claims={"sub": os.getenv("DMEAS_VAPID_SUBJECT") or "mailto:" + setting("VAPID_EMAIL")},
         )
 
 
-def process(db):
+def process(db, push_only=False):
     db.row_factory = sqlite3.Row
     with db:
         db.execute("BEGIN IMMEDIATE")
         row = db.execute("""SELECT d.id,d.channel,n.body,a.email,p.mobile,p.subscription,p.push,p.mail,p.sms
             FROM deliveries d JOIN notices n ON n.id=d.notice_id JOIN accounts a ON a.id=n.recipient
-            JOIN profiles p ON p.account_id=a.id WHERE d.status='Queued' ORDER BY d.id LIMIT 1""").fetchone()
+            JOIN profiles p ON p.account_id=a.id WHERE d.status='Queued'
+            AND (?=0 OR d.channel='push') ORDER BY d.id LIMIT 1""", (push_only,)).fetchone()
         if not row:
             return False
         db.execute("UPDATE deliveries SET status='Sending',updated=? WHERE id=?", (now(), row["id"]))
@@ -78,12 +80,32 @@ def process(db):
             state = "Provider accepted"
         except Exception as error:  # noqa: BLE001 - isolate provider failures per delivery
             state = "Failed · " + type(error).__name__
+            code = getattr(getattr(error, "response", None), "status_code", None)
+            if code:
+                state = f"Failed · HTTP {code}"
+            if row["channel"] == "push" and code in (404, 410):
+                with db:
+                    db.execute("UPDATE profiles SET push=0,subscription=NULL WHERE subscription=?", (row["subscription"],))
     with db:
         db.execute("UPDATE deliveries SET status=?,updated=? WHERE id=?", (state, now(), row["id"]))
     return True
 
 
+def drain(database):
+    # Bound work for single-worker hosts. Subsequent profile polls continue the queue.
+    deadline = time.monotonic() + 3
+    try:
+        with closing(sqlite3.connect(database, timeout=1)) as db:
+            while time.monotonic() < deadline and process(db, push_only=True):
+                pass
+    except sqlite3.Error:
+        import logging
+        logging.exception("Push outbox unavailable")
+
+
 if __name__ == "__main__":
+    import push_config
+    push_config.configure()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--db", required=True)
     parser.add_argument("--watch", action="store_true")

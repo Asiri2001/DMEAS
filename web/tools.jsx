@@ -15,14 +15,6 @@ export function Submit({ path, children, label, after, extra = {}, clear = false
     setResult('');
     try {
       const fields = Object.fromEntries(new FormData(form));
-      if (fields.push) {
-        const permission = await Notification.requestPermission();
-        if (permission !== 'granted') throw new Error('Allow notifications in the browser to enable push.');
-        const registration = await navigator.serviceWorker.register('/push.js');
-        await navigator.serviceWorker.ready;
-        fields.subscription = await registration.pushManager.getSubscription() ||
-          await registration.pushManager.subscribe({userVisibleOnly: true, applicationServerKey: fields.push});
-      }
       const response = await post('/api/' + path, {...fields, ...extra});
       if (clear) form.reset();
       setResult(response.message);
@@ -54,8 +46,54 @@ export function Recovery({ token }) {
     <a href="#sign-in">Back to sign in</a></section>;
 }
 
+function PushSettings({me, refresh}) {
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState('');
+  const supported = 'Notification' in window && 'PushManager' in window && 'serviceWorker' in navigator;
+  const active = !!me.profile.push;
+  async function change(disable) {
+    setBusy(true);
+    setMessage('');
+    try {
+      let subscription;
+      if (!disable) {
+        if (await Notification.requestPermission() !== 'granted')
+          throw new Error('Allow notifications in your device or site settings and try again.');
+        await navigator.serviceWorker.register('/push.js');
+        const registration = await navigator.serviceWorker.ready;
+        const key = Uint8Array.from(atob(me.pushKey.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
+        subscription = await registration.pushManager.getSubscription();
+        if (subscription && String(new Uint8Array(subscription.options.applicationServerKey)) !== String(key)) {
+          await subscription.unsubscribe();
+          subscription = null;
+        }
+        subscription ||= await registration.pushManager.subscribe({userVisibleOnly:true, applicationServerKey:key});
+      }
+      const result = await post('/api/push', {disable, subscription});
+      setMessage(result.message);
+      await refresh();
+    } catch (error) {
+      setMessage(error.message || 'Unable to connect to the push service.');
+    } finally {
+      setBusy(false);
+    }
+  }
+  return <section>
+    <h3>Push notifications</h3>
+    <p>Receive inbox reminders even when DMEAS is closed. Enabling replaces the previous device for this account and links this browser to this account only.</p>
+    {!me.channels.push ? <p>Push is unavailable on this server.</p> : !supported ?
+      <p>On iPhone, add DMEAS to your Home Screen in Safari and open it from there.</p> :
+      <button type="button" disabled={busy} onClick={() => change(false)}>
+        {busy ? 'Please wait…' : active ? 'Enable here and send a test' : 'Enable push notifications'}</button>}
+    {active && <button type="button" className="secondary" disabled={busy} onClick={() => change(true)}>Disable push</button>}
+    <p role="status">{message}</p>
+    {me.pushStatus && <p>Last push attempt · {me.pushStatus}</p>}
+    {me.pushStatus?.startsWith('Failed') && <p>Delivery failed. Use your inbox or enable browser alerts while DMEAS is open.</p>}
+  </section>;
+}
+
 export function Profile({ me, districts, refresh, account }) {
-  const {profile, channels, pushKey} = me;
+  const {profile, channels} = me;
   const [watch, setWatch] = useState(() => profile.watch_lat == null ? null :
     {lat:profile.watch_lat,lng:profile.watch_lng});
   return <><Heading title="My profile" subtitle={account.email} />
@@ -73,12 +111,13 @@ export function Profile({ me, districts, refresh, account }) {
           <input type="hidden" name="public_lng" value={watch?.lng ?? ''} />
         </details>}
         <p className="muted">Your inbox receives district alerts and report updates. Choose additional channels below.</p>
-        {Object.entries({mail:'Email',sms:'SMS',push:'Web Push when closed'}).map(([key,title]) => {
-          const available = channels[key] && (key !== 'push' || ('PushManager' in window && 'serviceWorker' in navigator));
-          return <label className="check-row" key={key}><input name={key} type="checkbox" value={key === 'push' ? pushKey : 'yes'}
+        {Object.entries({mail:'Email',sms:'SMS'}).map(([key,title]) => {
+          const available = channels[key];
+          return <label className="check-row" key={key}><input name={key} type="checkbox" value="yes"
             defaultChecked={!!profile[key]} disabled={!available} />{title}{!available && ' · unavailable'}</label>;
         })}
       </Submit>
+      <PushSettings me={me} refresh={refresh} />
       <BrowserNotices accountId={account.id} /></section>
       <section className="panel"><h2>Change password</h2>
         <Submit path="password" label="Change password and sign out" after={() => location.replace('/?updated#sign-in')}>
