@@ -187,8 +187,18 @@ class Request:
 
     def do_GET(self):
         path = self.path
-        if path == "/push.js":
-            self.send_data(200, (FRONTEND / "push.js").read_bytes(), "text/javascript")
+        public_files = {
+            "/push.js": "text/javascript",
+            "/manifest.webmanifest": "application/manifest+json",
+            "/icon-180.png": "image/png", "/icon-192.png": "image/png", "/icon-512.png": "image/png",
+        }
+        if path in public_files:
+            try:
+                data = (FRONTEND / path[1:]).read_bytes()
+            except FileNotFoundError:
+                self.send_data(404, {"error": "Asset not found."})
+                return
+            self.send_data(200, data, public_files[path])
             return
         if path == "/":
             try:

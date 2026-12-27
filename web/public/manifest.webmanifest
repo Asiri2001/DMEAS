@@ -1,0 +1,17 @@
+{
+  "id": "/",
+  "name": "DMEAS - Sri Lanka Emergency Alerts",
+  "short_name": "DMEAS",
+  "description": "View disaster warnings, report incidents and track response updates in Sri Lanka.",
+  "lang": "en",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#f0f5f8",
+  "theme_color": "#102136",
+  "icons": [
+    { "src": "/icon-192.png", "type": "image/png", "sizes": "192x192" },
+    { "src": "/icon-512.png", "type": "image/png", "sizes": "512x512" },
+    { "src": "/icon-512.png", "type": "image/png", "sizes": "512x512", "purpose": "maskable" }
+  ]
+}

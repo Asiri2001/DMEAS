@@ -10,6 +10,7 @@ import { request as requestApi } from './incident.js';
 import { Analytics, Community, Inbox, Profile, Recovery } from './tools.jsx';
 import { useBrowserNotices } from './browser-notices.jsx';
 import './styles.css';
+import { InstallApp } from './install.jsx';
 
 const links = {
   guest: [['alerts', 'Public alerts'], ['map', 'Live map'], ['sign-in', 'Sign in'], ['register', 'Create account']],
@@ -330,6 +331,7 @@ function App() {
             <button className="secondary" onClick={leaveAccount} disabled={signingOut}>Sign out</button>
           </div>}
         </header>
+        <InstallApp />
         <div id="feedback" role="status" aria-live="polite">{feedback}</div>
         <main id="view" onClick={clearLinkFeedback}>
           {!accountPage && loadError && (

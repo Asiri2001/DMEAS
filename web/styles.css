@@ -421,3 +421,38 @@ form .check-row { display: flex; align-items: center; gap: 9px; }
 .account-row .admin-form select[name=team_id] { width: min(100%, 320px); }
 
 .route-list { max-height: 70vh; overflow-y: auto; }
+
+.install-app, .offline-warning {
+  display: flex; gap: 12px; align-items: center; flex-wrap: wrap;
+  padding: 12px clamp(16px, 3vw, 32px); background: #e5f1fc; border-bottom: 1px solid var(--line);
+}
+.install-app img { border-radius: 11px; }
+.install-app > div:first-of-type { flex: 1 1 180px; }
+.install-app small { display: block; color: #385775; }
+.install-actions { display: flex; gap: 8px; }
+.install-app.compact { background: white; padding-block: 0; }
+.install-app.compact button { color: var(--blue); background: transparent; padding: 4px 0; border: 0; }
+.install-app dialog {
+  width: min(400px, 92vw); border: 0; border-radius: 16px; color: var(--navy);
+  padding: 24px; box-shadow: 0 16px 64px #10213644;
+}
+.install-app dialog::backdrop { background: #10213699; }
+.install-app ol { padding-left: 22px; }
+.install-app li { margin: 12px 0; }
+.install-app dialog button { width: 100%; margin-top: 12px; }
+.offline-warning { background: #fff1cc; color: #704508; }
+@media (max-width: 680px) {
+  .install-actions { width: 100%; }
+  .install-actions button { flex: 1; min-height: 44px; }
+  nav a { min-height: 44px; }
+  .workspace { padding-bottom: env(safe-area-inset-bottom); }
+  input, select, textarea { font-size: 16px; }
+}
+@media print { .install-app, .offline-warning { display: none; } }
+@media (max-width: 480px) {
+  nav { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  nav a { padding: 5px; gap: 6px; font-size: 14px; overflow-wrap: anywhere; }
+  .topbar:has(.workspace-title:only-child) { display: none; }
+  .topbar:has(.account-controls) .workspace-title { display: none; }
+  .account-controls { width: 100%; justify-content: flex-end; }
+}
