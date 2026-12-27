@@ -65,7 +65,7 @@ def migrate(db):
         "profiles": {"watch_lat":"REAL", "watch_lng":"REAL"},
         "facilities": {"coordinates_source":"TEXT", "source":"TEXT", "availability":"TEXT", "checked":"TEXT", "expires":"TEXT"},
         "history": {"actor_id": "INTEGER REFERENCES accounts(id)"},
-        "incidents": {"route_team": "INTEGER REFERENCES teams(id)", "radius": "REAL", "published": "TEXT"},
+        "incidents": {"simulation": "INTEGER NOT NULL DEFAULT 0", "route_team": "INTEGER REFERENCES teams(id)", "radius": "REAL", "published": "TEXT"},
     }.items():
         columns = {row[1] for row in db.execute(f"PRAGMA table_info({table})")}
         for field, declaration in fields.items():
@@ -81,7 +81,7 @@ def migrate(db):
         WHERE h.actor_id IS NULL""")
     db.execute("""UPDATE incidents SET published=(SELECT min(created) FROM history
                   WHERE incident_id=incidents.id AND status='Verified')
-                  WHERE published IS NULL AND safety IS NOT NULL""")
+                  WHERE simulation=0 AND published IS NULL AND safety IS NOT NULL""")
     db.execute("""UPDATE incidents SET route_team=(SELECT team_id FROM routing_rules r
         WHERE r.district=incidents.district AND r.category=incidents.category)
         WHERE status='Pending verification' AND route_team IS NULL""")
@@ -141,6 +141,8 @@ def configured(channel):
 
 
 def notify(db, uid, body, incident=None):
+    if incident and db.execute("SELECT 1 FROM incidents WHERE id=? AND simulation=1", (incident,)).fetchone():
+        return
     if not uid:
         return
     key = db.execute(

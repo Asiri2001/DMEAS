@@ -84,7 +84,7 @@ def public_alerts(db):
     alerts = []
     for row in db.execute(
         "SELECT id, category, severity, status, safety, created, district, published, radius, affected_area, public_lat, public_lng FROM incidents "
-        "WHERE status IN ('Verified', 'Response dispatched', 'Under control') "
+        "WHERE simulation=0 AND status IN ('Verified', 'Response dispatched', 'Under control') "
         "AND safety IS NOT NULL ORDER BY id DESC"
     ):
         item = {key: row[key] for key in ("id", "category", "severity", "status", "safety", "affected_area",
@@ -338,6 +338,13 @@ class Request:
     def create_incident(self, db, data, account):
         owner = account["id"]
         title = required(data, "title", 100)
+        simulation = data.get("simulation", False)
+        if not isinstance(simulation, bool):
+            raise ValueError("Invalid simulation flag.")
+        if simulation:
+            if account["email"] != "civilian@example.test" or account["role"] != "civilian":
+                raise ValueError("Use the designated training account.")
+            title = "[Simulation] " + title
         category = required(data, "category")
         severity = required(data, "severity")
         location = required(data, "location")
@@ -348,9 +355,9 @@ class Request:
         photos = photos_from(data)
         status, created = "Pending verification", now()
         incident = db.execute(
-            """INSERT INTO incidents (title, category, severity, location, description, status, created, owner_id, district)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-            (title, category, severity, location, description, status, created, owner, district),
+            """INSERT INTO incidents (title, category, severity, location, description, status, created, owner_id, district, simulation)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (title, category, severity, location, description, status, created, owner, district, simulation),
         ).lastrowid
         db.executemany("INSERT INTO evidence (incident_id,name,mime,content) VALUES (?,?,?,?)",
                        ((incident, *photo) for photo in photos))
@@ -358,7 +365,7 @@ class Request:
         route_team = route[0] if route else account.get("team_id")
         db.execute("UPDATE incidents SET route_team=? WHERE id=?", (route_team,incident))
         record_history(db, incident, status, "Report received.", created, owner)
-        record_audit(db, account, "Report submitted", str(incident))
+        record_audit(db, account, "Simulation submitted" if simulation else "Report submitted", str(incident))
         services.staff(db,incident,owner,f"Report #{incident} awaiting verification · {district or location}")
         return {"id": incident, "reference": reference({"id": incident, "created": created}),
                 "forwarded": bool(account.get("team_id") and route_team != account["team_id"])}
@@ -371,6 +378,8 @@ class Request:
         status = NEXT.get((row["status"], action))
         if action == "reassign" and row["status"] in {"Response dispatched", "Under control"}:
             status = row["status"]
+        if row["simulation"] and action == "pin":
+            raise ValueError("Simulations cannot publish a map pin.")
         if action == "pin" and row["status"] in ("Verified", "Response dispatched", "Under control"):
             latitude, longitude = position(data)
             try:
@@ -400,11 +409,16 @@ class Request:
             if not 0 <= radius <= 100 or (radius and latitude is None):
                 raise ValueError('Use a public pin for an affected radius up to 100 km.')
             district = lookup_choice(data, 'district', DISTRICTS) if data.get('district') else row['district']
-            db.execute("""UPDATE incidents SET safety=?, affected_area=?, public_lat=?, public_lng=?,
-                        published=?, radius=?, district=? WHERE id=?""",
-                       (note, area, latitude, longitude, now(),radius,district,incident))
-            services.broadcast(db,district,f"{row['severity']} {row['category']} · {area} · {note}",row['owner_id'], latitude, longitude, radius)
-            db.execute("INSERT INTO notification_events (incident_id,event,created) VALUES (?,?,?)",
+            if row["simulation"]:
+                # Record instructions only in private history, never in public alert fields.
+                db.execute("UPDATE incidents SET affected_area=?, district=? WHERE id=?",
+                           (area, district, incident))
+            else:
+                db.execute("""UPDATE incidents SET safety=?, affected_area=?, public_lat=?, public_lng=?,
+                            published=?, radius=?, district=? WHERE id=?""",
+                           (note, area, latitude, longitude, now(), radius, district, incident))
+                services.broadcast(db,district,f"{row['severity']} {row['category']} · {area} · {note}",row['owner_id'], latitude, longitude, radius)
+                db.execute("INSERT INTO notification_events (incident_id,event,created) VALUES (?,?,?)",
                        (incident, "Published in-app alert", now()))
         elif action in {"dispatch", "reassign"}:
             if account["team_id"] and "team_id" not in data:
@@ -434,10 +448,10 @@ class Request:
             body += f" · {area} · {note}"
         services.notify(db,row['owner_id'],body,incident)
         services.staff(db,incident,account['id'],body)
-        if action in ('dispatch','control','close'):
+        if not row['simulation'] and action in ('dispatch','control','close'):
             services.broadcast(db,row['district'],f"{body} · {row['category']} · {row['affected_area']}",
                                row['owner_id'],row['public_lat'],row['public_lng'],row['radius'])
-        record_audit(db, account, history_status, reference({"id": incident, "created": row["created"]}))
+        record_audit(db, account, ("Simulation · " if row["simulation"] else "") + history_status, reference({"id": incident, "created": row["created"]}))
         return 200, {"id": incident, "status": status}
 
     def responder_action(self, db, incident, action, data, account):

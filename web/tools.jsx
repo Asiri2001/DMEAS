@@ -102,7 +102,7 @@ export function Coordination({ incident, refresh }) {
     <Submit path="message" extra={{id:incident.id}} label="Send message" after={refresh} clear>
       <label>Message to officers and assigned team<textarea name="body" required maxLength={1000} /></label>
     </Submit>
-    {incident.safety && incident.status !== 'Closed' && <Submit path="share" extra={{id:incident.id}} label="Share alert with team" after={refresh} />}
+    {!incident.simulation && incident.safety && incident.status !== 'Closed' && <Submit path="share" extra={{id:incident.id}} label="Share alert with team" after={refresh} />}
   </section>;
 }
 
@@ -180,6 +180,7 @@ function exportRecords(rows) {
 export function Analytics({ incidents, districts }) {
   const [filters,setFilters] = useState({});
   const rows = incidents.filter(row => {
+    if (row.simulation) return false;
     const day = localDate(row.created);
     return (!filters.from || day >= filters.from) && (!filters.to || day <= filters.to) &&
       ['district','category','severity','status'].every(key => !filters[key] || row[key] === filters[key]);

@@ -43,7 +43,7 @@ function photoData(file) {
   });
 }
 
-export function ReportForm({ onReport, districts }) {
+export function ReportForm({ onReport, districts, canSimulate }) {
   const [pending, setPending] = useState(false);
   const [location, setLocation] = useState('');
   const [pin, setPin] = useState(null);
@@ -73,6 +73,8 @@ export function ReportForm({ onReport, districts }) {
     event.preventDefault();
     if (pending) return;
     const fields = new FormData(event.currentTarget);
+    const simulation = fields.has('simulation');
+    fields.delete('simulation');
     const photos = fields.getAll('photos').filter(file => file.name);
     fields.delete('photos');
     setPhotoError('');
@@ -82,7 +84,7 @@ export function ReportForm({ onReport, districts }) {
     }
     setPending(true);
     try {
-      await onReport({ ...Object.fromEntries(fields), photos: await Promise.all(photos.map(photoData)) });
+      await onReport({ ...Object.fromEntries(fields), simulation, photos: await Promise.all(photos.map(photoData)) });
     } catch (error) {
       setPhotoError(error.message);
     } finally {
@@ -97,6 +99,7 @@ export function ReportForm({ onReport, districts }) {
         <div className="section-stack">
           <section className="panel">
             <h2>1. What is happening?</h2>
+            {canSimulate && <label><input type="checkbox" name="simulation" /> Internal simulation · No public warning or notifications</label>}
             <label>
               Disaster category
               <select name="category" defaultValue="" required>
@@ -236,24 +239,25 @@ function VerificationForm({ incident, pending, submit, districts }) {
   }
   return (
     <div className="verification-form">
+      {!!incident.simulation && <p>Internal simulation. No public warning, map pin or notifications.</p>}
       <form onSubmit={prepare} onInput={() => setPreview(null)}>
         <District districts={districts} value={incident.district} />
         <label>Confirmed affected area<input name="affected_area" defaultValue={incident.district ?? ''} maxLength={200} required /></label>
-        <label>Public safety instructions<textarea name="safety" maxLength={1000} required /></label>
-        <PinPicker value={pin} onChange={point => {setPin(point);setPreview(null);}} />
+        <label>{incident.simulation ? "Internal instructions" : "Public safety instructions"}<textarea name="safety" maxLength={1000} required /></label>
+        {!incident.simulation && <><PinPicker value={pin} onChange={point => {setPin(point);setPreview(null);}} />
         <fieldset key={pin ? pin.lat+','+pin.lng : 'manual'} className="coordinate-fields"><legend>Approved public map pin (optional)</legend>
           <label>Latitude<input name="public_lat" defaultValue={pin?.lat} type="number" min="5" max="10" step="any" /></label>
           <label>Longitude<input name="public_lng" defaultValue={pin?.lng} type="number" min="79" max="83" step="any" /></label>
         </fieldset>
-        <label>Affected radius (km, optional)<input name="radius" type="number" min="0" max="100" step="any" /></label>
-        <button type="submit" className="secondary" disabled={pending}>Preview alert</button>
+        <label>Affected radius (km, optional)<input name="radius" type="number" min="0" max="100" step="any" /></label></>}
+        <button type="submit" className="secondary" disabled={pending}>{incident.simulation ? 'Preview simulation' : 'Preview alert'}</button>
       </form>
       {preview && <div className="alert-preview">
-        <h3>Public alert preview</h3>
+        <h3>{incident.simulation ? 'Internal preview' : 'Public alert preview'}</h3>
         <p><SeverityBadge severity={incident.severity} /> <strong>{incident.category} alert</strong></p>
         <p>{preview.district} · {preview.affected_area} {preview.radius && "· "+preview.radius+" km"}</p><p>{preview.safety}</p>
         {(preview.public_lat || preview.public_lng) && <p className="muted">Public map pin · {preview.public_lat}, {preview.public_lng}</p>}
-        <button disabled={pending} onClick={() => submit('verify', preview)}>Verify and publish alert</button>
+        <button disabled={pending} onClick={() => submit('verify', preview)}>{incident.simulation ? 'Verify internal simulation' : 'Verify and publish alert'}</button>
       </div>}
     </div>
   );
@@ -306,8 +310,8 @@ function DecisionForms({ incident, catalog, onAction }) {
       <h2>{verificationPending(incident) ? 'Verification decision' : 'Response update'}</h2>
       {incident.assigned_team_id && catalog.teams.some(t => t.id === incident.assigned_team_id && !t.responders) &&
         <p role="alert">No responder account is assigned to this team. Reassign the incident to a staffed team.</p>}
-      {!verificationPending(incident) && !hasPublicPin(incident) && <p>Public location pending. Publish only confirmed coordinates.</p>}
-      {!verificationPending(incident) && <details>
+      {!incident.simulation && !verificationPending(incident) && !hasPublicPin(incident) && <p>Public location pending. Publish only confirmed coordinates.</p>}
+      {!incident.simulation && !verificationPending(incident) && <details>
         <summary>Update public map location</summary>
         <form onSubmit={event => {
           event.preventDefault();

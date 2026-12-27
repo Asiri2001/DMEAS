@@ -273,7 +273,7 @@ function App() {
     if (route === 'profile') return me && districts ? <Profile account={account} me={me} districts={districts} refresh={refresh} /> : loading('profile');
     if (route === 'inbox') return me ? <Inbox me={me} refresh={refresh} /> : loading('inbox');
     if (route === 'facilities' && role === 'admin' && districts) return <Community facilities data={community} districts={districts} refresh={refresh} />;
-    if (reporting) return districts ? <ReportForm onReport={report} districts={districts} /> : loading('report options');
+    if (reporting) return districts ? <ReportForm canSimulate={account.email === 'civilian@example.test' && role === 'civilian'} onReport={report} districts={districts} /> : loading('report options');
     if (publicPage) {
       if (!alerts) return loading('alerts');
       if (viewingAlert) return <AlertDetail alert={alerts.find(item => String(item.id) === route.split('/')[1])} />;

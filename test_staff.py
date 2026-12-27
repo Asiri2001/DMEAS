@@ -47,6 +47,32 @@ class DispatchSafetyTest(unittest.TestCase):
         self.db.execute("""INSERT INTO incidents(title,category,severity,location,description,status,created,district)
             VALUES('Incident','Road emergency','High','Kandy','Report','Verified','2026-12-01','Kandy')""")
 
+    def test_simulation_is_internal(self):
+        user = accounts.create_account(self.db, "civilian@example.test", "temporary-test-password", "civilian")
+        data = dict(title="Flood", category="Flood", severity="High", district="Galle",
+                    location="Checkpoint", description="Water rising", simulation=True)
+        with self.assertRaises(ValueError):
+            self.request.create_incident(self.db, data, self.officer)
+        key = self.request.create_incident(self.db, data, user)["id"]
+        def update(action, **fields):
+            return self.request.update_incident(self.db, key, action, fields, self.officer)
+        update("verify", safety="Internal", public_lat=6.04, public_lng=80.21)
+        with self.assertRaises(ValueError):
+            update("pin", public_lat=6, public_lng=80)
+        app.initialize(self.db)
+        self.assertFalse(app.public_alerts(self.db))
+        responder = accounts.create_account(self.db, "responder@example.test", "temporary-test-password", "responder")
+        self.db.execute("UPDATE accounts SET team_id=1 WHERE id=?", (responder["id"],))
+        update("dispatch", team_id=1, instructions="Inspect")
+        update("control", note="Controlled")
+        update("close", note="Done")
+        for table in ("notices", "deliveries", "notification_events"):
+            self.assertEqual(self.db.execute(f"SELECT count(*) FROM {table}").fetchone()[0], 0)
+        data["simulation"] = False
+        key = self.request.create_incident(self.db, data, user)["id"]
+        update("verify", safety="Public")
+        self.assertEqual([a["id"] for a in app.public_alerts(self.db)], [key])
+
     def test_staffing_required_throughout_assignment(self):
         dispatch = dict(team_id=1, instructions="Review report")
         with self.assertRaisesRegex(ValueError, "responder"):
