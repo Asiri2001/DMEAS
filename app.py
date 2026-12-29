@@ -240,7 +240,7 @@ class Request:
             elif account is None:
                 self.send_data(401, {"error": "Sign in to view reports."})
             elif path == "/api/me":
-                if services.configured("push") and db.execute("SELECT 1 FROM deliveries WHERE status='Queued' AND channel='push'").fetchone():
+                if db.execute("SELECT 1 FROM deliveries WHERE status='Queued' AND ((channel='push' AND ?) OR (channel='mail' AND ?))", (services.configured("push"), services.brevo_ready())).fetchone():
                     delivery.drain(self.database)
                 self.send_data(200, services.personal(db,account))
             elif path == "/api/admin":
@@ -313,7 +313,7 @@ class Request:
         except (ValueError, UnicodeError) as error:
             self.send_data(400, {"error": str(error)})
             return
-        if status < 300 and services.configured("push") and (path not in AUTH_ROUTES or path == "/api/register"):
+        if status < 300 and (services.configured("push") or services.brevo_ready()) and (path not in AUTH_ROUTES or path == "/api/register"):
             delivery.drain(self.database)
         self.send_data(status, result, cookie=cookie)
 
@@ -501,6 +501,8 @@ class Request:
 
 
 def create_application(database, public_origin=None):
+    import brevo_config
+    brevo_config.configure()
     push_config.configure()
     if public_origin and not re.fullmatch(r"https://[a-z0-9][a-z0-9.-]+", public_origin):
         raise ValueError("Use a public HTTPS origin without a path or trailing slash.")

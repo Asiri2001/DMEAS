@@ -116,3 +116,9 @@ Existing assignments and decisions remain intact.
 Under My profile, enable browser notifications separately on each device.
 This option checks the inbox while signed in with a tab open. Reminders omit
 incident details. Email and SMS require provider configuration and a worker.
+
+### Brevo transactional email
+
+Run `python3 brevo_config.py` in a private terminal on each host. Use your own verified sender address and a Brevo API key with transactional sending access. The helper sends one private check to that address and saves the configuration outside Git in `~/.dmeas/brevo.json` with owner-only permissions after provider acceptance. Alternatively, set DMEAS_BREVO_API_KEY and DMEAS_BREVO_FROM in the server environment. Restart the web app after setup. Keep keys out of source control, chat and logs.
+
+For any role, sign in with a real account email, open My profile, confirm name and district, check Email and save preferences. The profile shows the latest delivery attempt. Placeholder .test accounts cannot receive email. Inbox notifications remain available on delivery failure. Brevo email and Web Push queues are processed after writes and during signed-in profile polls. SMS and traditional SMTP still require the delivery worker. Only opt in with an address you control.

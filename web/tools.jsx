@@ -112,11 +112,13 @@ export function Profile({ me, districts, refresh, account }) {
         </details>}
         <p className="muted">Your inbox receives district alerts and report updates. Choose additional channels below.</p>
         {Object.entries({mail:'Email',sms:'SMS'}).map(([key,title]) => {
-          const available = channels[key];
+          const placeholder = key === 'mail' && account.email.toLowerCase().endsWith('.test');
+          const available = channels[key] && !placeholder;
           return <label className="check-row" key={key}><input name={key} type="checkbox" value="yes"
-            defaultChecked={!!profile[key]} disabled={!available} />{title}{!available && ' · unavailable'}</label>;
+            defaultChecked={!!profile[key]} disabled={!available} />{title}{placeholder ? ' · requires a real account email' : !available && ' · unavailable'}</label>;
         })}
       </Submit>
+      {me.mailStatus && <p className="muted">Last email attempt · {me.mailStatus}</p>}
       <PushSettings me={me} refresh={refresh} />
       <BrowserNotices accountId={account.id} /></section>
       <section className="panel"><h2>Change password</h2>

@@ -20,11 +20,27 @@ def setting(key):
     return os.environ["DMEAS_" + key]
 
 
-def send_mail(address, body):
+def send_mail(address, body, subject="DMEAS notification"):
+    if os.getenv("DMEAS_BREVO_API_KEY"):
+        if address.lower().endswith(".test"):
+            raise ValueError("A deliverable email address is required.")
+        payload = {
+            "sender": {"name": "DMEAS", "email": setting("BREVO_FROM")},
+            "to": [{"email": address}],
+            "subject": subject,
+            "textContent": body,
+        }
+        request = Request("https://api.brevo.com/v3/smtp/email",
+                          data=json.dumps(payload).encode(),
+                          headers={"api-key": setting("BREVO_API_KEY"), "Content-Type": "application/json"})
+        with urlopen(request, timeout=5) as response:
+            if not json.load(response).get("messageId"):
+                raise ValueError("Brevo did not acknowledge the email.")
+        return
     msg = EmailMessage()
     msg["From"] = setting("SMTP_FROM")
     msg["To"] = address
-    msg["Subject"] = "DMEAS notification"
+    msg["Subject"] = subject
     msg.set_content(body)
     with smtplib.SMTP(setting("SMTP_HOST"), int(os.getenv("DMEAS_SMTP_PORT", "587")), timeout=10) as client:
         client.starttls(context=ssl.create_default_context())
@@ -36,7 +52,15 @@ def send_mail(address, body):
 def deliver(row):
     body = row["body"]
     if row["channel"] == "mail":
-        send_mail(row["email"], body)
+        if os.getenv("DMEAS_BREVO_API_KEY"):
+            body = "You have a new DMEAS update. Sign in to read it: https://asiiidhana.pythonanywhere.com/#inbox"
+        subjects = {
+            "officer": "DMEAS | Incident review update",
+            "admin": "DMEAS | Administration update",
+            "civilian": "DMEAS | Alert or report update",
+            "responder": "DMEAS | Assignment update",
+        }
+        send_mail(row["email"], body, subjects[row["role"]])
     elif row["channel"] == "sms":
         sid = setting("TWILIO_SID")
         auth = b64encode((sid + ":" + setting("TWILIO_TOKEN")).encode()).decode()
@@ -62,14 +86,18 @@ def deliver(row):
         )
 
 
-def process(db, push_only=False):
+def process(db, push_only=False, automatic=False):
+    from services import brevo_ready, configured
     db.row_factory = sqlite3.Row
     with db:
         db.execute("BEGIN IMMEDIATE")
-        row = db.execute("""SELECT d.id,d.channel,n.body,a.email,p.mobile,p.subscription,p.push,p.mail,p.sms
+        row = db.execute("""SELECT d.id,d.channel,n.body,a.email,a.role,p.mobile,p.subscription,p.push,p.mail,p.sms
             FROM deliveries d JOIN notices n ON n.id=d.notice_id JOIN accounts a ON a.id=n.recipient
             JOIN profiles p ON p.account_id=a.id WHERE d.status='Queued'
-            AND (?=0 OR d.channel='push') ORDER BY d.id LIMIT 1""", (push_only,)).fetchone()
+            AND (?=0 OR d.channel='push')
+            AND (?=0 OR (d.channel='push' AND ?=1) OR (d.channel='mail' AND ?=1))
+            ORDER BY d.id LIMIT 1""",
+            (push_only, automatic, configured("push"), brevo_ready())).fetchone()
         if not row:
             return False
         db.execute("UPDATE deliveries SET status='Sending',updated=? WHERE id=?", (now(), row["id"]))
@@ -80,7 +108,7 @@ def process(db, push_only=False):
             state = "Provider accepted"
         except Exception as error:  # noqa: BLE001 - isolate provider failures per delivery
             state = "Failed · " + type(error).__name__
-            code = getattr(getattr(error, "response", None), "status_code", None)
+            code = getattr(error, "code", None) or getattr(getattr(error, "response", None), "status_code", None)
             if code:
                 state = f"Failed · HTTP {code}"
             if row["channel"] == "push" and code in (404, 410):
@@ -96,15 +124,17 @@ def drain(database):
     deadline = time.monotonic() + 3
     try:
         with closing(sqlite3.connect(database, timeout=1)) as db:
-            while time.monotonic() < deadline and process(db, push_only=True):
+            while time.monotonic() < deadline and process(db, automatic=True):
                 pass
     except sqlite3.Error:
         import logging
-        logging.exception("Push outbox unavailable")
+        logging.exception("Notification outbox unavailable")
 
 
 if __name__ == "__main__":
     import push_config
+    import brevo_config
+    brevo_config.configure()
     push_config.configure()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--db", required=True)

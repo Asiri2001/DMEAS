@@ -127,6 +127,9 @@ def personal(db, account):
             JOIN agencies a ON a.id=t.agency_id WHERE t.id=?""", (account["team_id"],))), None),
         "profile": dict(profile) if profile else {},
         "notices": rows(db, "SELECT * FROM notices WHERE recipient=? ORDER BY id DESC LIMIT 100", (uid,)),
+        "mailStatus": next((r[0] for r in db.execute("""SELECT d.status FROM deliveries d
+            JOIN notices n ON n.id=d.notice_id WHERE n.recipient=? AND d.channel='mail'
+            ORDER BY d.id DESC LIMIT 1""", (uid,))), None),
         "pushStatus": next((r[0] for r in db.execute("""SELECT d.status FROM deliveries d
             JOIN notices n ON n.id=d.notice_id WHERE n.recipient=? AND d.channel='push'
             ORDER BY d.id DESC LIMIT 1""", (uid,))), None),
@@ -135,7 +138,13 @@ def personal(db, account):
     }
 
 
+def brevo_ready():
+    return bool(os.getenv("DMEAS_BREVO_API_KEY") and os.getenv("DMEAS_BREVO_FROM"))
+
+
 def configured(channel):
+    if channel == "mail" and os.getenv("DMEAS_BREVO_API_KEY"):
+        return brevo_ready()
     keys = {
         "mail": ["SMTP_HOST", "SMTP_FROM"],
         "sms": ["TWILIO_SID", "TWILIO_TOKEN", "TWILIO_FROM"],
@@ -226,6 +235,7 @@ def recovery(db, path, data, origin):
                     send_mail(
                         email,
                         f"Use this link within 20 minutes to reset your password: {origin}/#reset/{token}",
+                        subject="Reset your DMEAS password",
                     )
                 except (OSError, ValueError, KeyError):
                     db.execute("DELETE FROM resets WHERE account_id=? AND digest=?", (uid, digest))
@@ -251,6 +261,12 @@ def save_profile(db, uid, data, position):
         mobile = "+94" + mobile[1:]
     if (mobile or data.get("sms")) and not re.fullmatch(r"\+947\d{8}", mobile):
         raise ValueError("Enter a Sri Lankan mobile number.")
+    if data.get("mail"):
+        email = db.execute("SELECT email FROM accounts WHERE id=?", (uid,)).fetchone()[0]
+        if email.lower().endswith(".test"):
+            raise ValueError("Email notifications require a real account email address.")
+        if not configured("mail"):
+            raise ValueError("Email notifications are unavailable.")
     current = db.execute("SELECT push,subscription FROM profiles WHERE account_id=?", (uid,)).fetchone()
     db.execute(
         """INSERT OR REPLACE INTO profiles(account_id,name,mobile,district,mail,sms,push,subscription,watch_lat,watch_lng)
