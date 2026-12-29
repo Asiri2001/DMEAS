@@ -71,6 +71,15 @@ def initialize(db):
             if name not in columns:
                 db.execute(f"ALTER TABLE incidents ADD COLUMN {name} {declaration}")
         services.migrate(db)
+        db.execute("""CREATE TABLE IF NOT EXISTS assignments (
+            incident_id INTEGER NOT NULL REFERENCES incidents(id),
+            team_id INTEGER NOT NULL REFERENCES teams(id),
+            name TEXT NOT NULL, instructions TEXT, acknowledged_at TEXT, progress TEXT,
+            PRIMARY KEY(incident_id,team_id))""")
+        db.execute("CREATE INDEX IF NOT EXISTS assignments_by_team ON assignments(team_id,incident_id)")
+        db.execute("""INSERT OR IGNORE INTO assignments(incident_id,team_id,name,instructions,acknowledged_at)
+            SELECT id,assigned_team_id,coalesce(team,'Response team'),dispatch_instructions,acknowledged_at
+            FROM incidents WHERE assigned_team_id IS NOT NULL""")
         # Keep inactive rows as tombstones when administrators remove a listing.
         for kind, filename in (("Hospital", "hospitals.csv"), ("Shelter", "shelters.csv")):
             with (ROOT / filename).open(encoding="utf-8") as source:
@@ -105,6 +114,17 @@ def incident_list(db, account):
     for row in db.execute(f"SELECT * FROM incidents WHERE {scope} ORDER BY id DESC", params):
         item = dict(row)
         del item["owner_id"]
+        assignments = services.rows(db, "SELECT * FROM assignments WHERE incident_id=? ORDER BY team_id", (row["id"],))
+        if assignments:
+            item["team"] = " · ".join(a["name"] for a in assignments)
+        if account["role"] == "responder":
+            own = next(a for a in assignments if a["team_id"] == account["team_id"])
+            item.update(assigned_team_id=own["team_id"], dispatch_instructions=own["instructions"],
+                        acknowledged_at=own["acknowledged_at"], team=own["name"])
+        elif account["role"] != "civilian":
+            item["assignments"] = assignments
+            item.pop("dispatch_instructions")
+            item["can_coordinate"] = not account.get("team_id") or account["team_id"] in (row["route_team"], row["assigned_team_id"])
         item["reference"] = reference(item)
         history_sql = """SELECT status,note,created,actor_id,
             (SELECT name FROM profiles WHERE account_id=actor_id) AS actor_name
@@ -298,7 +318,7 @@ class Request:
 
     def do_POST(self):
         path = self.path
-        match = re.fullmatch(r"/api/incidents/([0-9]{1,18})/(pin|verify|reject|dispatch|reassign|control|close|acknowledge|progress)", path)
+        match = re.fullmatch(r"/api/incidents/([0-9]{1,18})/(pin|verify|reject|dispatch|add-team|reassign|control|close|acknowledge|progress)", path)
         admin = path.removeprefix("/api/admin/") if path.startswith("/api/admin/") else None
         if path != "/api/incidents" and path not in AUTH_ROUTES and not match and admin not in ADMIN_ACTIONS and path not in services.POST:
             self.send_data(404, {"error": "Action not found."})
@@ -427,7 +447,9 @@ class Request:
         if row is None:
             return 404, {"error": "Incident not found."}
         status = NEXT.get((row["status"], action))
-        if action == "reassign" and row["status"] in {"Response dispatched", "Under control"}:
+        if account.get("team_id") and account["team_id"] not in (row["route_team"], row["assigned_team_id"]):
+            return 403, {"error": "Only coordinating officers can change the incident."}
+        if action in {"reassign", "add-team"} and row["status"] in {"Response dispatched", "Under control"}:
             status = row["status"]
         if row["simulation"] and action == "pin":
             raise ValueError("Simulations cannot publish a map pin.")
@@ -460,7 +482,7 @@ class Request:
                 services.broadcast(db,district,f"{row['severity']} {row['category']} · {area} · {note}",row['owner_id'], latitude, longitude, radius)
                 db.execute("INSERT INTO notification_events (incident_id,event,created) VALUES (?,?,?)",
                        (incident, "Published in-app alert", now()))
-        elif action in {"dispatch", "reassign"}:
+        elif action in {"dispatch", "reassign", "add-team"}:
             if account["team_id"] and "team_id" not in data:
                 return 403, {"error": "Dispatch requires a team in your agency."}
             team_id = positive_id(data, "team_id")
@@ -470,15 +492,31 @@ class Request:
                 return 403, {"error": "Select an authorised team."}
             if not team["responders"]:
                 raise ValueError("Choose a team with a responder account before dispatch.")
-            if action == "reassign" and team_id == row["assigned_team_id"]:
-                raise ValueError("Select a different team for reassignment.")
+            if db.execute("SELECT 1 FROM assignments WHERE incident_id=? AND team_id=?", (incident,team_id)).fetchone():
+                raise ValueError("Select a different team. This team is already assigned.")
             team_name = f"{team['agency']} · {team['name']}"
             instructions = required(data, "instructions", 1000)
-            db.execute("UPDATE incidents SET team=?, assigned_team_id=?, dispatch_instructions=?, "
-                       "acknowledged_at=NULL WHERE id=?", (team_name, team_id, instructions, incident))
-            note = team_name
+            primary = row["assigned_team_id"]
             if action == "reassign":
+                previous = positive_id(data, "previous_team_id") if "previous_team_id" in data else primary
+                if not any(t["id"] == previous for t in teams):
+                    return 403, {"error": "Cannot replace this team."}
+                removed = db.execute("DELETE FROM assignments WHERE incident_id=? AND team_id=?", (incident,previous))
+                if not removed.rowcount:
+                    return 409, {"error": "Assignment changed. Refresh and try again."}
+                if previous == primary:
+                    primary = team_id
                 history_status = "Response reassigned"
+            elif action == "add-team":
+                history_status = "Additional team dispatched"
+            else:
+                primary = team_id
+            db.execute("INSERT INTO assignments(incident_id,team_id,name,instructions) VALUES(?,?,?,?)",
+                       (incident,team_id,team_name,instructions))
+            if primary == team_id:
+                db.execute("""UPDATE incidents SET team=?, assigned_team_id=?, dispatch_instructions=?,
+                           acknowledged_at=NULL WHERE id=?""", (team_name, team_id, instructions, incident))
+            note = team_name
         else:
             note = required(data, ACTIONS[action], 1000)
         db.execute("UPDATE incidents SET status=? WHERE id=?", (status, incident))
@@ -497,7 +535,7 @@ class Request:
     def responder_action(self, db, incident, action, data, account):
         if account["role"] != "responder":
             return 403, {"error": "Only assigned responders can take this action."}
-        row = db.execute("SELECT status, acknowledged_at, created FROM incidents WHERE id=? AND assigned_team_id=?",
+        row = db.execute("SELECT i.status,a.acknowledged_at,i.created,a.name FROM incidents i JOIN assignments a ON a.incident_id=i.id WHERE i.id=? AND a.team_id=?",
                          (incident, account["team_id"])).fetchone()
         if row is None:
             return 404, {"error": "Assignment not found."}
@@ -505,14 +543,21 @@ class Request:
             return 409, {"error": "The assignment is no longer active."}
         if action == "acknowledge":
             if row["acknowledged_at"] is None:
-                db.execute("UPDATE incidents SET acknowledged_at=? WHERE id=?", (now(), incident))
+                stamp = now()
+                db.execute("UPDATE assignments SET acknowledged_at=? WHERE incident_id=? AND team_id=?",
+                           (stamp, incident, account["team_id"]))
+                db.execute("UPDATE incidents SET acknowledged_at=? WHERE id=? AND assigned_team_id=?",
+                           (stamp, incident, account["team_id"]))
                 services.staff(db, incident, account["id"], f"Assignment acknowledged on report #{incident}.")
-                record_history(db, incident, "Assignment acknowledged", "Response team acknowledged the assignment.", actor=account["id"])
+                record_history(db, incident, "Assignment acknowledged", row["name"] + " acknowledged the assignment.", actor=account["id"])
                 record_audit(db, account, "Assignment acknowledged", reference({"id": incident, "created": row["created"]}))
             return 200, {"message": "Assignment acknowledged."}
         if row["acknowledged_at"] is None:
             return 409, {"error": "Acknowledge the assignment before logging progress."}
-        record_history(db, incident, "Progress update", required(data, "note", 1000), actor=account["id"])
+        note = required(data, "note", 1000)
+        db.execute("UPDATE assignments SET progress=? WHERE incident_id=? AND team_id=?",
+                   (note, incident, account["team_id"]))
+        record_history(db, incident, "Progress update", row["name"] + " · " + note, actor=account["id"])
         services.staff(db, incident, account["id"], f"Progress update on report #{incident}.")
         record_audit(db, account, "Response progress logged", reference({"id": incident, "created": row["created"]}))
         return 200, {"message": "Progress update recorded."}

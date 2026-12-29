@@ -193,7 +193,7 @@ def change_account(db, data, actor):
         raise ValueError("Select an existing response team.")
     if (role, team) != (target["role"], target["team_id"]):
         if target["role"] == "responder" and db.execute("""
-                SELECT 1 FROM incidents WHERE assigned_team_id=?
+                SELECT 1 FROM incidents WHERE id IN (SELECT incident_id FROM assignments WHERE team_id=?)
                 AND status IN ('Response dispatched','Under control')
                 AND NOT EXISTS (SELECT 1 FROM accounts WHERE team_id=? AND role='responder' AND id<>?)
                 """, (target["team_id"], target["team_id"], account_id)).fetchone():

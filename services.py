@@ -91,13 +91,13 @@ def migrate(db):
 def scope(account):
     if account["role"] == "officer":
         if account["team_id"]:
-            return "(route_team=? OR assigned_team_id=?)", (account["team_id"], account["team_id"])
+            return "(route_team=? OR id IN (SELECT incident_id FROM assignments WHERE team_id=?))", (account["team_id"], account["team_id"])
         return "1=1", ()
     if account["role"] == "admin" and account["incident_access"]:
         return "1=1", ()
     if account["role"] == "civilian":
         return "owner_id=?", (account["id"],)
-    return "assigned_team_id=?", (account["team_id"] if account["role"] == "responder" else None,)
+    return "id IN (SELECT incident_id FROM assignments WHERE team_id=?)", (account["team_id"] if account["role"] == "responder" else None,)
 
 
 def rows(db, sql, params=()):
@@ -194,7 +194,7 @@ def staff(db, incident, sender, body):
     recipients = db.execute(
         """SELECT a.id FROM accounts a JOIN incidents i ON i.id=?
         WHERE a.id<>? AND ((a.role='officer' AND (a.team_id IS NULL OR a.team_id=i.route_team
-        OR a.team_id=i.assigned_team_id)) OR (a.role='responder' AND a.team_id=i.assigned_team_id))""",
+        OR a.team_id IN (SELECT team_id FROM assignments WHERE incident_id=i.id))) OR (a.role='responder' AND a.team_id IN (SELECT team_id FROM assignments WHERE incident_id=i.id)))""",
         (incident, sender),
     )
     for row in recipients:

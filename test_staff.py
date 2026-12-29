@@ -47,6 +47,53 @@ class DispatchSafetyTest(unittest.TestCase):
         self.db.execute("""INSERT INTO incidents(title,category,severity,location,description,status,created,district)
             VALUES('Incident','Road emergency','High','Kandy','Report','Verified','2026-12-01','Kandy')""")
 
+    def test_multi_agency(self):
+        def responder(team):
+            user = accounts.create_account(self.db, f"r{team}@example.test", "temporary-test-password", "responder")
+            self.db.execute("UPDATE accounts SET team_id=? WHERE id=?", (team,user["id"]))
+            return dict(user, team_id=team)
+
+        first, second, third = map(responder, (1,2,3))
+        def dispatch(action, team, **extra):
+            data = dict(team_id=team, instructions=f"Duty {team}", **extra)
+            return self.request.update_incident(self.db, 1, action, data, self.officer)[0]
+
+        def respond(user, action, note=""):
+            return self.request.responder_action(self.db, 1, action, {"note": note}, user)[0]
+
+        self.assertEqual(dispatch("dispatch", 1), 200)
+        self.assertEqual(respond(first, "acknowledge"), 200)
+        self.assertEqual(dispatch("add-team", 2), 200)
+        with self.assertRaises(ValueError):
+            dispatch("add-team", 2)
+        self.assertEqual(respond(second, "progress", "early"), 409)
+        self.assertEqual(respond(third, "acknowledge"), 404)
+        self.assertFalse(app.incident_list(self.db, third))
+        self.assertEqual(respond(second, "acknowledge"), 200)
+        self.assertEqual(respond(first, "progress", "On site"), 200)
+        self.assertEqual(respond(second, "progress", "En route"), 200)
+        app.initialize(self.db)
+        cards = app.incident_list(self.db, self.officer)[0]["assignments"]
+        self.assertEqual([a["progress"] for a in cards], ["On site", "En route"])
+        self.assertTrue(all(a["acknowledged_at"] for a in cards))
+        self.assertEqual(app.incident_list(self.db, second)[0]["dispatch_instructions"], "Duty 2")
+        with self.assertRaisesRegex(ValueError, "last responder"):
+            operations.change_account(self.db, dict(account_id=second["id"], role="civilian"), self.admin)
+        self.assertEqual(dispatch("reassign", 3, previous_team_id=2), 200)
+        self.assertFalse(app.incident_list(self.db, second))
+        self.assertEqual(respond(second, "progress", "late"), 404)
+        self.assertEqual(respond(third, "progress", "early"), 409)
+        self.assertEqual(respond(first, "progress", "Done"), 200)
+
+    def test_existing_dispatch_migrates(self):
+        self.db.execute("""UPDATE incidents SET assigned_team_id=1,team='Original',dispatch_instructions='Inspect',
+                           acknowledged_at='2026-12-02',status='Response dispatched'""")
+        app.initialize(self.db)
+        app.initialize(self.db)
+        cards = app.incident_list(self.db, self.officer)[0]["assignments"]
+        self.assertEqual(len(cards), 1)
+        self.assertEqual(cards[0]["acknowledged_at"], "2026-12-02")
+
     def test_simulation_is_internal(self):
         user = accounts.create_account(self.db, "civilian@example.test", "temporary-test-password", "civilian")
         data = dict(title="Flood", category="Flood", severity="High", district="Galle",
