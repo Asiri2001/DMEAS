@@ -318,7 +318,7 @@ class Request:
 
     def do_POST(self):
         path = self.path
-        match = re.fullmatch(r"/api/incidents/([0-9]{1,18})/(pin|verify|reject|dispatch|add-team|reassign|control|close|acknowledge|progress)", path)
+        match = re.fullmatch(r"/api/incidents/([0-9]{1,18})/(pin|verify|reject|dispatch|add-team|remove-team|reassign|control|close|acknowledge|progress)", path)
         admin = path.removeprefix("/api/admin/") if path.startswith("/api/admin/") else None
         if path != "/api/incidents" and path not in AUTH_ROUTES and not match and admin not in ADMIN_ACTIONS and path not in services.POST:
             self.send_data(404, {"error": "Action not found."})
@@ -449,7 +449,7 @@ class Request:
         status = NEXT.get((row["status"], action))
         if account.get("team_id") and account["team_id"] not in (row["route_team"], row["assigned_team_id"]):
             return 403, {"error": "Only coordinating officers can change the incident."}
-        if action in {"reassign", "add-team"} and row["status"] in {"Response dispatched", "Under control"}:
+        if action in {"reassign", "add-team", "remove-team"} and row["status"] in {"Response dispatched", "Under control"}:
             status = row["status"]
         if row["simulation"] and action == "pin":
             raise ValueError("Simulations cannot publish a map pin.")
@@ -463,7 +463,30 @@ class Request:
         if status is None:
             return 409, {"error": "This action is unavailable at the current stage."}
         history_status = status
-        if action == "verify":
+        if action in {"remove-team", "reassign"}:
+            previous = (positive_id(data, "team_id") if action == "remove-team" else
+                        positive_id(data, "previous_team_id") if "previous_team_id" in data else row["assigned_team_id"])
+            if not any(t["id"] == previous for t in team_catalog(db, account["team_id"])["teams"]):
+                return 403, {"error": "You cannot change this team's assignment."}
+            old = db.execute("SELECT name FROM assignments WHERE incident_id=? AND team_id=?",
+                             (incident, previous)).fetchone()
+            if not old:
+                return 409, {"error": "Assignment changed. Refresh and try again."}
+        if action == "remove-team":
+            reason = required(data, "reason", 300)
+            db.execute("DELETE FROM assignments WHERE incident_id=? AND team_id=?", (incident, previous))
+            if previous == row["assigned_team_id"]:
+                remaining = db.execute("""SELECT team_id,name,instructions,acknowledged_at FROM assignments
+                                          WHERE incident_id=? ORDER BY rowid LIMIT 1""", (incident,)).fetchone()
+                primary = tuple(remaining) if remaining else (None, None, None, None)
+                db.execute("""UPDATE incidents SET assigned_team_id=?,team=?,dispatch_instructions=?,
+                           acknowledged_at=? WHERE id=?""", (*primary, incident))
+                if not remaining and status == "Response dispatched":
+                    status = "Verified"
+            history_status = "Team removed"
+            note = f"{old['name']} removed. Incident status · {status}."
+            record_audit(db, account, "Assignment removal reason", f"#{incident} · {old['name']} · {reason}")
+        elif action == "verify":
             note = required(data, "safety", 1000)
             area = required(data, "affected_area", 200) if "affected_area" in data else row["district"]
             if not row["simulation"]:
@@ -498,12 +521,7 @@ class Request:
             instructions = required(data, "instructions", 1000)
             primary = row["assigned_team_id"]
             if action == "reassign":
-                previous = positive_id(data, "previous_team_id") if "previous_team_id" in data else primary
-                if not any(t["id"] == previous for t in teams):
-                    return 403, {"error": "Cannot replace this team."}
-                removed = db.execute("DELETE FROM assignments WHERE incident_id=? AND team_id=?", (incident,previous))
-                if not removed.rowcount:
-                    return 409, {"error": "Assignment changed. Refresh and try again."}
+                db.execute("DELETE FROM assignments WHERE incident_id=? AND team_id=?", (incident, previous))
                 if previous == primary:
                     primary = team_id
                 history_status = "Response reassigned"
@@ -516,7 +534,7 @@ class Request:
             if primary == team_id:
                 db.execute("""UPDATE incidents SET team=?, assigned_team_id=?, dispatch_instructions=?,
                            acknowledged_at=NULL WHERE id=?""", (team_name, team_id, instructions, incident))
-            note = team_name
+            note = f"{old['name']} replaced by {team_name}" if action == "reassign" else team_name
         else:
             note = required(data, ACTIONS[action], 1000)
         db.execute("UPDATE incidents SET status=? WHERE id=?", (status, incident))
@@ -525,6 +543,9 @@ class Request:
         if action == 'verify':
             body += f" · {area} · {note}"
         services.notify(db,row['owner_id'],body,incident)
+        if action in {"remove-team", "reassign"}:
+            for member in db.execute("SELECT id FROM accounts WHERE team_id=? AND role='responder'", (previous,)):
+                services.notify(db, member[0], f"{reference(row)} · Your team's assignment has ended.", incident)
         services.staff(db,incident,account['id'],body)
         if not row['simulation'] and action in ('dispatch','control','close'):
             services.broadcast(db,row['district'],f"{body} · {row['category']} · {row['affected_area']}",

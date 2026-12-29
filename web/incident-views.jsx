@@ -340,9 +340,29 @@ function DispatchForm({ incident, catalog, pending, reassign, additional, submit
           </select></label>
           {suggested && !reassign && <p className="muted">The routing rule suggests {teams.find(team => team.id === suggested.team_id)?.agency}.</p>}
           <label>Dispatch instructions<textarea name="instructions" maxLength={1000} required /></label>
+      <button type="reset" className="secondary" disabled={pending}>Reset selection</button>
       <button disabled={pending}>{reassign ? 'Reassign team' : additional ? 'Add response team' : 'Dispatch team'}</button>
     </form>
   );
+}
+
+function RemoveTeam({ incident, team, pending, submit }) {
+  const [confirming, setConfirming] = useState(false);
+  if (!confirming) return <button type="button" className="secondary" disabled={pending}
+    onClick={() => setConfirming(true)}>Remove team</button>;
+  return <form onSubmit={event => {
+    event.preventDefault();
+    const reason = new FormData(event.currentTarget).get('reason');
+    submit('remove-team', { team_id: team.team_id, reason });
+  }}>
+    <p>Remove {team.name} from this incident? Responders will lose access. Previous updates stay in the history.</p>
+    {team.acknowledged_at && <strong>This team has already acknowledged the assignment.</strong>}
+    {incident.assignments.length === 1 && incident.status === 'Response dispatched' &&
+      <p>This is the last team. The incident will return to Verified and await dispatch.</p>}
+    <label>Reason for removal (admin audit log)<input name="reason" required maxLength={300} /></label>
+    <button type="button" className="secondary" disabled={pending} onClick={() => setConfirming(false)}>Cancel</button>
+    <button disabled={pending}>Confirm removal</button>
+  </form>;
 }
 
 function DecisionForms({ incident, catalog, onAction }) {
@@ -396,6 +416,11 @@ function DecisionForms({ incident, catalog, onAction }) {
       })}
       {['Response dispatched', 'Under control'].includes(incident.status) &&
         <div key={incident.assignments?.map(a => a.team_id).join(',')}>
+          {incident.assignments?.filter(a => catalog.teams.some(t => t.id === a.team_id)).map(a =>
+            <section key={a.team_id} className="panel">
+              <h3>{a.name}</h3>
+              <RemoveTeam incident={incident} team={a} pending={pending} submit={submit} />
+            </section>)}
           <h3>Dispatch another team</h3>
           <DispatchForm incident={incident} catalog={catalog} pending={pending} submit={submit} additional />
           {catalog.teams.some(t => t.responders && !incident.assignments?.some(a => a.team_id === t.id)) &&
@@ -416,7 +441,8 @@ const stages = [
 function ProgressSteps({ incident }) {
   if (incident.status === 'Rejected') return <p className="panel rejected-status"><Badge kind="critical">Rejected</Badge> The report was rejected during verification.</p>;
   return <ol className="panel progress-steps" aria-label="Report progress">{stages.map(([status, label], index) => {
-    const entry = incident.history.find(event => event.status === status);
+    const entry = index <= stages.findIndex(([value]) => value === incident.status) &&
+      incident.history.slice().reverse().find(event => event.status === status);
     const current = incident.status === status;
     return <li key={status} className={entry ? 'reached' : undefined} aria-current={current ? 'step' : undefined}>
       <span className="step-marker" aria-hidden="true">{entry && !current ? '✓' : index + 1}</span><strong>{label}</strong>

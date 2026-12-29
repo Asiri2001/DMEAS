@@ -85,6 +85,27 @@ class DispatchSafetyTest(unittest.TestCase):
         self.assertEqual(respond(third, "progress", "early"), 409)
         self.assertEqual(respond(first, "progress", "Done"), 200)
 
+        def remove(team, actor):
+            return self.request.update_incident(self.db, 1, "remove-team",
+                dict(team_id=team, reason="Mistaken selection"), actor)[0]
+
+        self.assertEqual(remove(3, dict(self.officer, team_id=1)), 403)
+        self.assertEqual(remove(1, self.officer), 200)
+        self.assertEqual(remove(1, self.officer), 409)
+        self.assertFalse(app.incident_list(self.db, first))
+        self.assertEqual(app.incident_list(self.db, third)[0]["dispatch_instructions"], "Duty 3")
+        self.assertEqual(remove(3, self.officer), 200)
+        app.initialize(self.db)
+        incident = app.incident_list(self.db, self.officer)[0]
+        self.assertEqual(incident["status"], "Verified")
+        self.assertEqual(incident["assignments"], [])
+        self.assertIsNone(incident["assigned_team_id"])
+        events = incident["history"]
+        self.assertEqual(sum(e["status"] == "Team removed" for e in events), 2)
+        self.assertTrue(any("replaced by" in e["note"] for e in events))
+        self.assertFalse(any("Mistaken selection" in e["note"] for e in events))
+        self.assertEqual(dispatch("dispatch", 2), 200)
+
     def test_existing_dispatch_migrates(self):
         self.db.execute("""UPDATE incidents SET assigned_team_id=1,team='Original',dispatch_instructions='Inspect',
                            acknowledged_at='2026-12-02',status='Response dispatched'""")
