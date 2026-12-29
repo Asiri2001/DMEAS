@@ -192,12 +192,12 @@ def change_account(db, data, actor):
     if team is not None and db.execute("SELECT 1 FROM teams WHERE id=?", (team,)).fetchone() is None:
         raise ValueError("Select an existing response team.")
     if (role, team) != (target["role"], target["team_id"]):
-        if target["role"] == "responder" and db.execute("""
+        if target["team_id"] and target["team_id"] != team and db.execute("""
                 SELECT 1 FROM incidents WHERE id IN (SELECT incident_id FROM assignments WHERE team_id=?)
                 AND status IN ('Response dispatched','Under control')
-                AND NOT EXISTS (SELECT 1 FROM accounts WHERE team_id=? AND role='responder' AND id<>?)
+                AND NOT EXISTS (SELECT 1 FROM accounts WHERE team_id=? AND role IN ('officer','responder') AND id<>?)
                 """, (target["team_id"], target["team_id"], account_id)).fetchone():
-            raise ValueError("Reassign open incidents or add another responder before moving the last responder.")
+            raise ValueError("Reassign open incidents or add another team member before moving the last responder or officer.")
         db.execute("UPDATE accounts SET role=?, team_id=? WHERE id=?", (role, team, account_id))
         db.execute("DELETE FROM sessions WHERE account_id=?", (account_id,))
         record_audit(db, actor, "Account access updated", target["email"])

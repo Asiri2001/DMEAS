@@ -47,6 +47,36 @@ class DispatchSafetyTest(unittest.TestCase):
         self.db.execute("""INSERT INTO incidents(title,category,severity,location,description,status,created,district)
             VALUES('Incident','Road emergency','High','Kandy','Report','Verified','2026-12-01','Kandy')""")
 
+    def test_agency_officer_assignment_scope(self):
+        officer = accounts.create_account(self.db, "local@example.test", "temporary-test-password", "officer")
+        officer["team_id"] = 2
+        self.db.execute("UPDATE accounts SET team_id=2 WHERE id=?", (officer["id"],))
+        self.db.execute("INSERT INTO profiles(account_id,name) VALUES(?, 'Local Officer')", (officer["id"],))
+
+        def act(user, action="acknowledge", **data):
+            return self.request.responder_action(self.db, 1, action, data, user)[0]
+
+        self.db.execute("UPDATE incidents SET route_team=2")
+        self.assertEqual(act(officer), 404)
+        self.assertEqual(self.request.update_incident(self.db, 1, "dispatch",
+                         dict(team_id=2, instructions="Inspect road"), self.officer)[0], 200)
+        self.assertEqual(act(self.officer), 403)
+        self.assertEqual(act(self.admin), 403)
+        self.assertEqual(act(officer, team_id=1), 403)
+        self.assertEqual(act(officer, "progress", note="Early"), 409)
+        self.assertEqual(act(officer), 200)
+        self.assertEqual(act(officer), 200)
+        self.assertEqual(act(officer, "progress", note="Arrived"), 200)
+        item = app.incident_list(self.db, officer)[0]
+        self.assertEqual(item["my_assignment"]["progress"], "Arrived")
+        events = [e for e in item["history"] if e["status"] in ("Assignment acknowledged", "Progress update")]
+        self.assertEqual(len(events), 2)
+        self.assertTrue(all("Local Officer" in e["actor"] and "Agency officer" in e["note"] for e in events))
+        with self.assertRaisesRegex(ValueError, "last responder or officer"):
+            operations.change_account(self.db, dict(account_id=officer["id"], role="civilian"), self.admin)
+        self.db.execute("UPDATE incidents SET status='Closed'")
+        self.assertEqual(act(officer, "progress", note="Late"), 409)
+
     def test_multi_agency(self):
         def responder(team):
             user = accounts.create_account(self.db, f"r{team}@example.test", "temporary-test-password", "responder")

@@ -125,6 +125,7 @@ function App() {
 
   const analytics = officer || (role === 'admin' && account.incident_access);
   const navigation = [...baseLinks];
+  if (officer && account.team_id) navigation.splice(1, 0, ['assignments', 'My team’s assignments']);
   if (analytics) navigation.push(['analytics','Analytics']);
   if (role === 'admin') navigation.push(['facilities','Facilities']);
   if (account) {
@@ -306,6 +307,9 @@ function App() {
       const id = route.split('/')[1];
       if (officer && !catalog) return loading('response teams');
       return <IncidentDetail key={id} refresh={refresh} incident={incidents.find(item => String(item.id) === id)} role={role} catalog={catalog} onAction={updateIncident} />;
+    }
+    if (route === 'assignments' && officer && account.team_id) {
+      return <Assignments incidents={incidents.filter(i => i.my_assignment)} />;
     }
     if (route === 'queue' && officer) return <IncidentQueue incidents={incidents} />;
     if (route === 'reports' && (role === 'civilian' || officer)) return <Reports incidents={incidents} officer={officer} />;

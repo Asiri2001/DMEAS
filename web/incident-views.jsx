@@ -315,7 +315,7 @@ function DispatchForm({ incident, catalog, pending, reassign, additional, submit
   const { rules } = catalog;
   const assigned = incident.assignments || [];
   const replaceable = assigned.filter(a => catalog.teams.some(t => t.id === a.team_id));
-  const teams = catalog.teams.filter(t => t.responders > 0 && !assigned.some(a => a.team_id === t.id));
+  const teams = catalog.teams.filter(t => (t.responders || t.officers) && !assigned.some(a => a.team_id === t.id));
   const suggested = rules.find(rule => rule.district === incident.district && rule.category === incident.category && teams.some(t => t.id === rule.team_id));
   function dispatch(event) {
     event.preventDefault();
@@ -327,7 +327,7 @@ function DispatchForm({ incident, catalog, pending, reassign, additional, submit
   if (reassign && (!replaceable.length || !teams.length)) return null;
   if (additional && !teams.length) return <p className="muted">No additional staffed teams available to you. A national officer can coordinate across agencies.</p>;
   if (!teams.length) return reassign ? <p>No other staffed team in this agency.</p> :
-    <p role="alert">No staffed team available. Ask an administrator to add a responder or contact a national officer.</p>;
+    <p role="alert">No staffed team available. Ask an administrator to add a responder or officer, or contact a national officer.</p>;
   return (
     <form onSubmit={dispatch}>
           {reassign && <label>Team to replace<select name="previous_team_id" required defaultValue="">
@@ -336,7 +336,7 @@ function DispatchForm({ incident, catalog, pending, reassign, additional, submit
           </select></label>}
           <label>Response team<select name="team_id" defaultValue={reassign ? '' : suggested?.team_id ?? ''} required>
             <option value="">Select a team</option>
-            {teams.map(team => <option key={team.id} value={team.id}>{team.agency} · {team.name} ({team.responders} {team.responders === 1 ? 'responder' : 'responders'})</option>)}
+            {teams.map(team => <option key={team.id} value={team.id}>{team.agency} · {team.name} ({team.responders + team.officers} staff)</option>)}
           </select></label>
           {suggested && !reassign && <p className="muted">The routing rule suggests {teams.find(team => team.id === suggested.team_id)?.agency}.</p>}
           <label>Dispatch instructions<textarea name="instructions" maxLength={1000} required /></label>
@@ -386,8 +386,8 @@ function DecisionForms({ incident, catalog, onAction }) {
   return (
     <section className="panel">
       <h2>{verificationPending(incident) ? 'Verification decision' : 'Response update'}</h2>
-      {incident.assigned_team_id && catalog.teams.some(t => t.id === incident.assigned_team_id && !t.responders) &&
-        <p role="alert">No responder account is assigned to this team. Reassign the incident to a staffed team.</p>}
+      {incident.assigned_team_id && catalog.teams.some(t => t.id === incident.assigned_team_id && !t.responders && !t.officers) &&
+        <p role="alert">No responder or officer account is assigned to this team. Reassign the incident to a staffed team.</p>}
       {!incident.simulation && !verificationPending(incident) && !hasPublicPin(incident) && <p>Public location pending. Publish only confirmed coordinates.</p>}
       {!incident.simulation && !verificationPending(incident) && <details>
         <summary>Update public map location</summary>
@@ -423,7 +423,7 @@ function DecisionForms({ incident, catalog, onAction }) {
             </section>)}
           <h3>Dispatch another team</h3>
           <DispatchForm incident={incident} catalog={catalog} pending={pending} submit={submit} additional />
-          {catalog.teams.some(t => t.responders && !incident.assignments?.some(a => a.team_id === t.id)) &&
+          {catalog.teams.some(t => (t.responders || t.officers) && !incident.assignments?.some(a => a.team_id === t.id)) &&
             <details><summary>Replace an assigned team</summary>
               <DispatchForm incident={incident} catalog={catalog} pending={pending} submit={submit} reassign />
             </details>}
@@ -476,6 +476,7 @@ function AssignmentActions({ incident, onAction }) {
   return (
     <section className="panel">
       <h2>Assignment actions</h2>
+      {incident.my_assignment && <><strong>{incident.my_assignment.name}</strong><p>{incident.my_assignment.instructions}</p></>}
       {incident.acknowledged_at ? <>
         <p className="muted">Acknowledged · <IncidentTime value={incident.acknowledged_at} /></p>
         <form onSubmit={async event => {
@@ -492,8 +493,13 @@ function AssignmentActions({ incident, onAction }) {
   );
 }
 
+function teamView(incident) {
+  const own = incident.my_assignment;
+  return own ? {...incident, acknowledged_at: own.acknowledged_at, dispatch_instructions: own.instructions} : incident;
+}
+
 export function Assignments({ incidents }) {
-  const active = incidents.filter(isActiveAssignment);
+  const active = incidents.filter(isActiveAssignment).map(teamView);
   const finished = incidents.filter(incident => !isActiveAssignment(incident));
   return (
     <>
@@ -563,9 +569,10 @@ export function IncidentDetail({ incident, role, catalog, onAction, refresh }) {
           <IncidentTimeline history={incident.history} />
         </section>
       </div>
+      {(role === 'responder' || incident.my_assignment) &&
+        <AssignmentActions key={incident.id} incident={teamView(incident)} onAction={onAction} />}
       {role === 'officer' && incident.can_coordinate !== false && <DecisionForms key={`${incident.id}:${incident.status}`} incident={incident} catalog={catalog} onAction={onAction} />}
       {incident.messages && <Coordination incident={incident} refresh={refresh} />}
-      {role === 'responder' && <AssignmentActions key={incident.id} incident={incident} onAction={onAction} />}
     </>
   );
 }

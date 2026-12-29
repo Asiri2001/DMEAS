@@ -123,6 +123,8 @@ def incident_list(db, account):
                         acknowledged_at=own["acknowledged_at"], team=own["name"])
         elif account["role"] != "civilian":
             item["assignments"] = assignments
+            if account["role"] == "officer":
+                item["my_assignment"] = next((a for a in assignments if a["team_id"] == account["team_id"]), None)
             item.pop("dispatch_instructions")
             item["can_coordinate"] = not account.get("team_id") or account["team_id"] in (row["route_team"], row["assigned_team_id"])
         item["reference"] = reference(item)
@@ -513,8 +515,8 @@ class Request:
             team = next((t for t in teams if t["id"] == team_id), None)
             if not team:
                 return 403, {"error": "Select an authorised team."}
-            if not team["responders"]:
-                raise ValueError("Choose a team with a responder account before dispatch.")
+            if not (team["responders"] or team["officers"]):
+                raise ValueError("Choose a team with a responder or agency officer before dispatch.")
             if db.execute("SELECT 1 FROM assignments WHERE incident_id=? AND team_id=?", (incident,team_id)).fetchone():
                 raise ValueError("Select a different team. This team is already assigned.")
             team_name = f"{team['agency']} · {team['name']}"
@@ -544,7 +546,7 @@ class Request:
             body += f" · {area} · {note}"
         services.notify(db,row['owner_id'],body,incident)
         if action in {"remove-team", "reassign"}:
-            for member in db.execute("SELECT id FROM accounts WHERE team_id=? AND role='responder'", (previous,)):
+            for member in db.execute("SELECT id FROM accounts WHERE team_id=? AND role IN ('officer','responder') AND id<>?", (previous,account["id"])):
                 services.notify(db, member[0], f"{reference(row)} · Your team's assignment has ended.", incident)
         services.staff(db,incident,account['id'],body)
         if not row['simulation'] and action in ('dispatch','control','close'):
@@ -554,8 +556,11 @@ class Request:
         return 200, {"id": incident, "status": status}
 
     def responder_action(self, db, incident, action, data, account):
-        if account["role"] != "responder":
-            return 403, {"error": "Only assigned responders can take this action."}
+        if account["role"] not in ("responder", "officer") or not account.get("team_id"):
+            return 403, {"error": "Only assigned team members can take this action."}
+        if "team_id" in data and data["team_id"] != account["team_id"]:
+            return 403, {"error": "You can only act for your own team."}
+        actor_role = "Agency officer" if account["role"] == "officer" else "Responder"
         row = db.execute("SELECT i.status,a.acknowledged_at,i.created,a.name FROM incidents i JOIN assignments a ON a.incident_id=i.id WHERE i.id=? AND a.team_id=?",
                          (incident, account["team_id"])).fetchone()
         if row is None:
@@ -570,7 +575,7 @@ class Request:
                 db.execute("UPDATE incidents SET acknowledged_at=? WHERE id=? AND assigned_team_id=?",
                            (stamp, incident, account["team_id"]))
                 services.staff(db, incident, account["id"], f"Assignment acknowledged on report #{incident}.")
-                record_history(db, incident, "Assignment acknowledged", row["name"] + " acknowledged the assignment.", actor=account["id"])
+                record_history(db, incident, "Assignment acknowledged", f"{actor_role} acknowledged for {row['name']}.", actor=account["id"])
                 record_audit(db, account, "Assignment acknowledged", reference({"id": incident, "created": row["created"]}))
             return 200, {"message": "Assignment acknowledged."}
         if row["acknowledged_at"] is None:
@@ -578,7 +583,7 @@ class Request:
         note = required(data, "note", 1000)
         db.execute("UPDATE assignments SET progress=? WHERE incident_id=? AND team_id=?",
                    (note, incident, account["team_id"]))
-        record_history(db, incident, "Progress update", row["name"] + " · " + note, actor=account["id"])
+        record_history(db, incident, "Progress update", f"{actor_role} · {row['name']} · {note}", actor=account["id"])
         services.staff(db, incident, account["id"], f"Progress update on report #{incident}.")
         record_audit(db, account, "Response progress logged", reference({"id": incident, "created": row["created"]}))
         return 200, {"message": "Progress update recorded."}
