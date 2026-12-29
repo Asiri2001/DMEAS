@@ -39,7 +39,7 @@ function photoData(file) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.addEventListener('load', () => resolve({ name: file.name, content: String(reader.result).split(',')[1] }));
-    reader.addEventListener('error', () => reject(new Error('A photo could not be read.')));
+    reader.onerror = reader.onabort = () => reject(reader.error || new Error('Read interrupted'));
     reader.readAsDataURL(file);
   });
 }
@@ -63,6 +63,53 @@ export function ReportForm({ onReport, districts, canSimulate }) {
   }
   const [gpsStatus, setGpsStatus] = useState('You can enter the location manually.');
   const [photoError, setPhotoError] = useState('');
+  const [photos, setPhotos] = useState([]);
+  const [reading, setReading] = useState(false);
+  const selection = useRef(0);
+
+  function clearFiles() {
+    selection.current++;
+    setReading(false);
+    setPhotos([]);
+    setPhotoError('');
+  }
+
+  async function prepareFiles(event) {
+    const input = event.currentTarget;
+    const files = Array.from(input.files);
+    if (!files.length) return;
+    clearFiles();
+    const token = selection.current;
+    if (files.length > 2 || files.some(f => f.size > 10 * 1024 * 1024 || !f.size)) {
+      input.value = '';
+      setPhotoError('Choose one or two non-empty files of up to 10 MB each.');
+      return;
+    }
+    // Mobile file providers can lose access between selection and submission.
+    setReading(true);
+    const ready = [];
+    for (const file of files) {
+      for (let attempt = 0; attempt < 3; attempt++) {
+        if (token !== selection.current) return;
+        try {
+          ready.push(await photoData(file));
+          break;
+        } catch {
+          if (token !== selection.current) return;
+          if (attempt === 2) {
+            input.value = '';
+            setReading(false);
+            setPhotoError(`Could not read ${file.name}. Your report is still here. Select the files again from device storage or continue without attachments.`);
+            return;
+          }
+          await new Promise(resolve => setTimeout(resolve, 350 * (attempt + 1)));
+        }
+      }
+    }
+    if (token !== selection.current) return;
+    setPhotos(ready);
+    setReading(false);
+  }
   const [descriptionLength, setDescriptionLength] = useState(0);
 
   function locate() {
@@ -83,20 +130,14 @@ export function ReportForm({ onReport, districts, canSimulate }) {
 
   async function submit(event) {
     event.preventDefault();
-    if (pending) return;
+    if (pending || reading || photoError) return;
     const fields = new FormData(event.currentTarget);
     const simulation = fields.has('simulation');
     fields.delete('simulation');
-    const photos = fields.getAll('photos').filter(file => file.name);
     fields.delete('photos');
-    setPhotoError('');
-    if (photos.length > 2 || photos.some(file => file.size > 10 * 1024 * 1024 || !file.size)) {
-      setPhotoError('Choose up to two files of 10 MB each.');
-      return;
-    }
     setPending(true);
     try {
-      await onReport({ ...Object.fromEntries(fields), reported_lat:pin?.lat, reported_lng:pin?.lng, simulation, photos: await Promise.all(photos.map(photoData)) });
+      await onReport({ ...Object.fromEntries(fields), reported_lat:pin?.lat, reported_lng:pin?.lng, simulation, photos });
     } catch (error) {
       setPhotoError(error.message);
     } finally {
@@ -160,12 +201,18 @@ export function ReportForm({ onReport, districts, canSimulate }) {
           </section>
           <section className="panel">
             <h2>3. Photos or videos</h2>
-            <label>Attach photos or videos<input name="photos" type="file" accept="image/jpeg,image/png,image/webp,video/mp4,video/webm" multiple /></label>
+            <label>Attach photos or videos<input name="photos" type="file" disabled={pending} onChange={prepareFiles} accept="image/jpeg,image/png,image/webp,video/mp4,video/webm" multiple /></label>
             <p className="muted">Optional. Up to two JPEG, PNG, WebP, MP4 or WebM files of 10 MB each.</p>
+            {reading && <p role="status">Preparing attachments…</p>}
+            {photos.length > 0 && <p role="status" style={{overflowWrap:'anywhere'}}>Ready to send · {photos.map(f => f.name).join(', ')}</p>}
             {photoError && <p className="error-text" role="alert">{photoError}</p>}
+            {(photoError || reading || photos.length > 0) && <button type="button" className="secondary" disabled={pending}
+              onClick={event => { event.currentTarget.form.elements.photos.value = ''; clearFiles(); }}>
+              {photoError ? 'Continue without attachments' : 'Remove attachments'}
+            </button>}
           </section>
         </div>
-        <div className="form-footer"><button disabled={pending}>Submit report</button></div>
+        <div className="form-footer"><button disabled={pending || reading || !!photoError}>Submit report</button></div>
       </form>
     </div>
   );
