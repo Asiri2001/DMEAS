@@ -103,14 +103,14 @@ export function Profile({ me, districts, refresh, account }) {
         <label>Mobile number<input type="tel" name="mobile" placeholder="077 123 4567" defaultValue={profile.mobile} /></label>
         <District districts={districts} value={profile.district} />
         {account.role === 'civilian' && <details>
-          <summary>Additional alert location {watch && '· selected'}</summary>
-          <p>Save a point to also receive alerts whose radius covers it, even outside your district. Coordinates are stored with your profile.</p>
+          <summary>Saved alert location {watch && '· selected'}</summary>
+          <p>A saved point replaces district matching for incident notifications. District announcements still follow your district. The point is stored with your profile.</p>
           <PinPicker value={watch} onChange={setWatch} />
           {watch && <button type="button" className="secondary" onClick={() => setWatch(null)}>Clear point</button>}
           <input type="hidden" name="public_lat" value={watch?.lat ?? ''} />
           <input type="hidden" name="public_lng" value={watch?.lng ?? ''} />
         </details>}
-        <p className="muted">Your inbox receives district alerts and report updates. Choose additional channels below.</p>
+        <p className="muted">Your inbox uses your saved point or district for alerts and includes report updates. Live GPS only filters this device’s display. Choose additional channels below.</p>
         {Object.entries({mail:'Email',sms:'SMS'}).map(([key,title]) => {
           const placeholder = key === 'mail' && account.email.toLowerCase().endsWith('.test');
           const available = channels[key] && !placeholder;

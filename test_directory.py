@@ -33,6 +33,7 @@ class DirectoryTests(unittest.TestCase):
                               public_lat=6.04, public_lng=80.21), app.position)
         services.broadcast(self.db, "Galle", "near", None, 6.041, 80.21, 2)
         services.broadcast(self.db, "Galle", "far", None, 6.2, 80.21, 2)
+        services.broadcast(self.db, "Kandy", "outside radius", None, 7.2, 80.6, 2)
         services.broadcast(self.db, "Kandy", "home", None, 6.04, 80.21, 2)
         self.assertEqual([r[0] for r in self.db.execute("SELECT body FROM notices ORDER BY id")],
                          ["near", "home"])

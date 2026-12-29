@@ -180,13 +180,13 @@ def broadcast(db, district, body, exclude=None, lat=None, lng=None, radius=None)
     ):
         if uid == exclude:
             continue
-        if home != district:
-            if not radius or lat is None or x is None:
-                continue
+        if x is not None and y is not None and radius and lat is not None and lng is not None:
             a = math.sin(math.radians(x-lat)/2)**2 + math.cos(math.radians(lat))*math.cos(
                 math.radians(x))*math.sin(math.radians(y-lng)/2)**2
-            if 12742 * math.asin(math.sqrt(a)) > radius:
+            if 12742 * math.asin(math.sqrt(min(1, a))) > radius:
                 continue
+        elif home != district:
+            continue
         notify(db, uid, body)
 
 

@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { fetchAlerts, severities } from './incident.js';
 import './nearby.css';
 
-function inside(point, alert) {
+export function inside(point, alert) {
   const { public_lat: lat, public_lng: lng, radius } = alert;
   if (![lat, lng, radius].every(Number.isFinite) || radius <= 0) return false;
   const rad = Math.PI / 180;
@@ -12,12 +12,34 @@ function inside(point, alert) {
   return 12742 * Math.asin(Math.sqrt(Math.min(1, a))) <= radius;
 }
 
-export function Nearby() {
-  const [mode, setMode] = useState('ask');
+export function Nearby({ accountId, onLocation }) {
+  const key = 'dmeas.nearby.' + accountId;
+  function preference() {
+    try {
+      const value = localStorage.getItem(key);
+      if (value === 'on' || value === 'off') return value;
+    } catch { /* Private browsing may disable storage. */ }
+    return 'ask';
+  }
+  const [mode, setMode] = useState(preference);
+  function choose(value) {
+    try { localStorage.setItem(key, value); } catch { /* Keep this session usable. */ }
+    setMode(value);
+  }
+  useEffect(() => {
+    const sync = event => {
+      if (!event.key || event.key === key) setMode(preference());
+    };
+    window.addEventListener('storage', sync);
+    return () => window.removeEventListener('storage', sync);
+  }, [key]);
   const [point, setPoint] = useState(null);
   const [alerts, setAlerts] = useState(null);
   const [problem, setProblem] = useState('');
-  const enabled = mode === 'on';
+  const enabled = mode === 'on' && !!navigator.geolocation;
+  useEffect(() => {
+    onLocation({ accountId, enabled, point: enabled ? point : null, problem });
+  }, [accountId, enabled, point, problem, onLocation]);
 
   useEffect(() => {
     if (!enabled) return;
@@ -44,7 +66,7 @@ export function Nearby() {
       }, error => {
         if (!active) return;
         setPoint(null);
-        if (error.code === 1) setMode('denied');
+        if (error.code === 1) choose('denied');
         else setProblem('Location unavailable. Check your device location settings.');
       }, { enableHighAccuracy:true, maximumAge:15000, timeout:30000 });
 
@@ -96,19 +118,19 @@ export function Nearby() {
   const hits = enabled && point && alerts ? alerts.filter(a => inside(point,a))
     .sort((a,b) => severities.indexOf(a.severity) - severities.indexOf(b.severity)) : [];
   const status = alerts === false ? 'Unable to check alerts. Retrying…' :
-    problem || (!point ? 'Finding your location…' : !alerts ? 'Checking alerts…' : 'Location checks on · This tab only');
+    problem || (!point ? 'Finding your location…' : !alerts ? 'Checking alerts…' : 'Location checks on · While DMEAS is visible');
   return <section className="nearby" aria-label="Nearby alerts">
     <div className="nearby-controls">
       <div><strong>Nearby alerts</strong>
         {!navigator.geolocation ? <p>Location is unavailable in this browser.</p> :
           enabled ? <p role="status">{status}</p> :
           mode === 'denied' ? <p>Location access blocked. Allow location in site settings, then try again.</p> :
-          mode === 'ask' ? <p>Use your location to see warnings inside published alert areas while this tab is visible. Your location stays on this device.</p> :
+          mode === 'ask' ? <p>Use your location to see warnings inside published alert areas while DMEAS is visible. This browser remembers your choice across tabs. GPS stays on this device.</p> :
           <span> · Off</span>}
       </div>
       {navigator.geolocation && <div className="nearby-actions">
-        {mode === 'ask' && <button className="secondary" onClick={() => setMode('off')}>Maybe later</button>}
-        <button className={enabled || mode === 'off' ? 'secondary' : ''} onClick={() => setMode(enabled ? 'off' : 'on')}>
+        {mode === 'ask' && <button className="secondary" onClick={() => choose('off')}>Maybe later</button>}
+        <button className={enabled || mode === 'off' ? 'secondary' : ''} onClick={() => choose(enabled ? 'off' : 'on')}>
           {enabled ? 'Turn off location' : 'Enable location'}
         </button>
       </div>}

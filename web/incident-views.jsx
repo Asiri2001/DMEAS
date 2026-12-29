@@ -559,8 +559,20 @@ function AlertCards({ items }) {
   ));
 }
 
-export function Alerts({ alerts }) {
-  return <><Heading title="Public alerts" subtitle="Safety instructions from verified incidents." /><AlertCards items={alerts} /></>;
+export function Alerts({ alerts, local, area, children }) {
+  const [all, setAll] = useState(false);
+  if (local) return <section className="public-alerts">
+    <Heading title="Public alerts" subtitle={all ? 'All districts in Sri Lanka' : area}>
+      <button className="secondary" onClick={() => setAll(!all)}>{all ? 'Show my area' : 'Show all districts'}</button>
+    </Heading>
+    {all && children}
+    {all || local.length ? <AlertCards items={all ? alerts : local} /> :
+      <p className="panel empty-state">No matching alerts to show. District announcements are available under Show all districts.</p>}
+  </section>;
+  return <section className="public-alerts">
+    <Heading title="Public alerts" subtitle="Safety instructions from verified incidents." />
+    <AlertCards items={alerts} />
+  </section>;
 }
 
 export function AlertDetail({ alert }) {
@@ -681,7 +693,7 @@ export function LiveMap({ alerts, facilities, districts }) {
   );
 }
 
-export function Dashboard({ incidents, alerts, role, districtPreference }) {
+export function Dashboard({ incidents, alerts, role, area }) {
   if (role === 'officer' || role === 'admin') {
     const pending = incidents.filter(verificationPending).sort((first, second) =>
       severities.indexOf(first.severity) - severities.indexOf(second.severity) || first.created.localeCompare(second.created));
@@ -702,26 +714,24 @@ export function Dashboard({ incidents, alerts, role, districtPreference }) {
     );
   }
   const ranked = [...alerts].sort((first, second) => severities.indexOf(first.severity) - severities.indexOf(second.severity));
-  const district = districtPreference || incidents.find(item => item.district)?.district;
-  const nearby = district ? ranked.filter(item => item.district === district || item.affected_area?.toLowerCase().includes(district.toLowerCase())) : [];
-  const warning = nearby[0] || ranked[0];
+  const warning = ranked[0];
   return (
     <>
-      <Heading title="Civilian dashboard" subtitle="Verified warnings and your disaster reports" />
+      <Heading title="Civilian dashboard" subtitle={area} />
       <div className="section-stack">
         {warning ? <section className={`home-warning${warning.severity === 'Critical' ? ' home-warning-critical' : ''}`} aria-label="Active warning">
           <div><span>{warning.severity} warning{warning.affected_area ? ` · ${warning.affected_area}` : ''}</span>
             <h2>{warning.category} alert</h2><p>{warning.safety}</p></div>
           <a className="button secondary" href={`#alert/${warning.id}`}>Safety instructions →</a>
-        </section> : <section className="panel warning-empty"><h2>Active warnings</h2><p>No active verified alerts.</p></section>}
+        </section> : <section className="panel warning-empty"><h2>Area warnings</h2><p>No matching alerts to show.</p><a href="#alerts">Browse public alerts</a></section>}
         <section className="home-report"><div><h2>Report a disaster</h2><p>Describe what happened and where.</p></div><ReportLink /></section>
         <div className="home-columns">
           <section className="panel table-panel"><header className="home-panel-header">
-            <div><h2>{nearby.length ? `Verified incidents near ${district}` : 'Verified incidents'}</h2><p>Published incident locations</p></div>
+            <div><h2>Verified incidents in your area</h2><p>Published incident locations</p></div>
             <a href="#map">Open live map →</a>
           </header>
-          <IncidentMap alerts={nearby.length ? nearby : ranked} />
-          {(nearby.length ? nearby : ranked).slice(0, 3).map(item => <div className="dashboard-alert-row" key={item.id}>
+          <IncidentMap alerts={ranked} />
+          {(ranked).slice(0, 3).map(item => <div className="dashboard-alert-row" key={item.id}>
             <SeverityBadge severity={item.severity} /><a href={`#alert/${item.id}`}>{item.category} alert</a><small>{item.affected_area || item.reference}</small>
           </div>)}
           </section>

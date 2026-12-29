@@ -1,4 +1,4 @@
-import { Nearby } from './nearby.jsx';
+import { Nearby, inside } from './nearby.jsx';
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
@@ -101,6 +101,15 @@ function App() {
   const activeRequest = useRef(null);
   const currentAccount = useRef(undefined);
   const role = account?.role ?? 'guest';
+  const [geo, setGeo] = useState(null);
+  const gps = role === 'civilian' && geo?.accountId === account.id && geo.enabled;
+  const profile = me?.profile;
+  const point = gps ? geo.point : profile?.watch_lat != null ?
+    {latitude: profile.watch_lat, longitude: profile.watch_lng} : null;
+  const area = gps ? (point ? 'Current location' : geo.problem || 'Finding your location…') :
+    point ? 'Saved alert location' : profile?.district || 'Enable location or choose a district in My profile.';
+  const localAlerts = role !== 'civilian' ? alerts : (alerts || []).filter(a =>
+    point ? inside(point, a) : !gps && profile?.district && profile.district === a.district);
   const officer = role === 'officer';
   const reporting = route === 'report' && (officer || role === 'civilian');
   const viewingIncident = route.startsWith('incident/');
@@ -127,6 +136,7 @@ function App() {
     activeRequest.current?.abort();
     currentAccount.current = next;
     setMe(null);
+    setGeo(null);
     setIncidents(null);
     setCatalog(null);
     setAdministration(null);
@@ -280,6 +290,9 @@ function App() {
       if (!alerts) return loading('alerts');
       if (viewingAlert) return <AlertDetail alert={alerts.find(item => String(item.id) === route.split('/')[1])} />;
       if (route === 'map') return <LiveMap alerts={alerts} facilities={community.facilities} districts={districts || []} />;
+      if (role === 'civilian') return <Alerts key={account.id} alerts={alerts} local={localAlerts} area={area}>
+        <Community data={community} districts={districts || []} />
+      </Alerts>;
       return <><Community data={community} officer={officer && !account.team_id} refresh={refresh} districts={districts || []} /><Alerts alerts={alerts} /></>;
     }
     if (adminPage) return administration ? <Administration section={route.split('/')[1]} data={administration}
@@ -302,7 +315,7 @@ function App() {
       </p>
       {officer ? <Dashboard incidents={incidents} role={role} /> : <Assignments incidents={incidents} />}
     </>;
-    return <Dashboard incidents={incidents} alerts={alerts ?? []} districtPreference={me?.profile.district} role={role} />;
+    return <Dashboard incidents={incidents} alerts={localAlerts ?? []} area={area} role={role} />;
   }
 
   function loading(name) { return loadError ? null : <p role="status">Loading {name}…</p>; }
@@ -333,7 +346,7 @@ function App() {
           </div>}
         </header>
         <InstallApp />
-        {role === "civilian" && <Nearby key={account.id} />}
+        {role === "civilian" && <Nearby key={account.id} accountId={account.id} onLocation={setGeo} />}
         <div id="feedback" role="status" aria-live="polite">{feedback}</div>
         <main id="view" onClick={clearLinkFeedback}>
           {!accountPage && loadError && (
