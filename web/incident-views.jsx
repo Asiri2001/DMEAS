@@ -248,6 +248,8 @@ function QueueRows({ incidents, review = false, empty = 'No reports to show.' })
       <div>
         <div className="record-top"><SeverityBadge severity={incident.severity} /><Badge>{incident.status}</Badge><small>{incident.reference}</small></div>
         <h3>{incident.title}</h3>
+        {!!(incident.duplicates?.length || incident.review_ids?.length) && <Badge>Possible duplicate</Badge>}
+        {!!incident.linked_reports?.length && <Badge>{incident.linked_reports.length + 1} reports</Badge>}
         <p className="muted">{incident.category} · {incident.district || incident.location} · {verificationPending(incident) ? <WaitingTime value={incident.created} /> : <IncidentTime value={incident.created} />}</p>
       </div>
       <a className={`button${review && verificationPending(incident) ? '' : ' secondary'}`} href={`#incident/${incident.id}`}>
@@ -449,7 +451,7 @@ function DecisionForms({ incident, catalog, onAction }) {
         </form>
       </details>}
       <div className="decision-forms">{controls.map(action => {
-        if (action.name === 'verify') return <VerificationForm districts={catalog.districts} key={action.name} incident={incident} pending={pending} submit={submit} />;
+        if (action.name === 'verify') return incident.duplicates?.length ? null : <VerificationForm districts={catalog.districts} key={action.name} incident={incident} pending={pending} submit={submit} />;
         if (action.name === 'dispatch') return <DispatchForm key={action.name} incident={incident} catalog={catalog} pending={pending} submit={submit} />;
         return (
           <form key={action.name} onSubmit={event => {
@@ -571,6 +573,42 @@ export function Assignments({ incidents }) {
   );
 }
 
+function DuplicateReview({ incident, onAction }) {
+  const [confirm, setConfirm] = useState(null);
+  const [busy, setBusy] = useState(false);
+  async function decide(action, target) {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await onAction(incident.id, action, { target_id: target.id, confirm: confirm === target.id });
+    } finally {
+      setBusy(false);
+      setConfirm(null);
+    }
+  }
+  return <section className="panel">
+    <h2>Possible duplicate</h2>
+    <p>Compare the reports before verification. Choose separate if these are different emergencies.</p>
+    {incident.duplicates.map(match => <article className="panel" key={match.id}>
+      <div className="record-top"><SeverityBadge severity={match.severity} /><Badge>{match.status}</Badge>
+        <a href={'#incident/' + match.id}>View {match.reference} →</a></div>
+      <h3>{match.title}</h3>
+      <p>{match.location} · {match.metres == null ? 'Same district and landmark' : match.metres + ' m apart'} · {match.minutes} min apart</p>
+      <p>{match.description}</p>
+      {confirm === match.id ? <>
+        <p>Merge {incident.reference} into {match.reference}? Both reports and attachments will be kept. The main report keeps its severity. Only {match.reference} will be used for verification and dispatch.</p>
+        <div className="record-top">
+          <button disabled={busy} onClick={() => decide('merge', match)}>Confirm merge</button>
+          <button className="secondary" disabled={busy} onClick={() => setConfirm(null)}>Cancel</button>
+        </div>
+      </> : <div className="record-top">
+        <button disabled={busy} onClick={() => setConfirm(match.id)}>Merge reports</button>
+        <button className="secondary" disabled={busy} onClick={() => decide('separate', match)}>Keep separate</button>
+      </div>}
+    </article>)}
+  </section>;
+}
+
 export function IncidentDetail({ incident, role, catalog, onAction, refresh }) {
   if (!incident) return <Heading title="Incident unavailable" subtitle="Return to the incident list and try again." />;
   const reviewing = role === 'officer' && verificationPending(incident);
@@ -584,12 +622,25 @@ export function IncidentDetail({ incident, role, catalog, onAction, refresh }) {
       <Heading title={reviewing ? `Review incident ${incident.reference}` : incident.title}
         subtitle={`${reviewing ? incident.title : incident.reference} · ${incident.location}`} />
       <ProgressSteps incident={incident} />
+      {incident.tracking_reference && <p className="panel">Your report is linked to {incident.tracking_reference}. Updates below follow the shared response.</p>}
+      {!!incident.duplicates?.length && <DuplicateReview incident={incident} onAction={onAction} />}
+      {!!incident.review_ids?.length && <section className="panel"><h2>Possible duplicate reports</h2>
+        {incident.review_ids.map(id => <p key={id}><a href={'#incident/'+id}>Review matching report #{id} →</a></p>)}
+      </section>}
       <div className="columns">
         <section className="panel">
           <h2>Incident report</h2>
           <div className="record-top"><SeverityBadge severity={incident.severity} /><Badge>{incident.status}</Badge></div>
           <p className="muted">{incident.category} · <IncidentTime value={incident.created} /></p>
           <p>{incident.description}</p>
+          {!!incident.linked_reports?.length && <>
+            <h3>{incident.linked_reports.length + 1} reports for this incident</h3>
+            <p>{incident.reporter_count} distinct reporting {incident.reporter_count === 1 ? 'account' : 'accounts'}</p>
+            {incident.linked_reports.map(child => <article className="panel" key={child.id}>
+              <SeverityBadge severity={child.severity} /> {child.reference} · <IncidentTime value={child.created} />
+              <h3>{child.title}</h3><p>{child.location}</p><p>{child.description}</p>
+            </article>)}
+          </>}
           {incident.affected_area && <p><strong>Confirmed affected area</strong> · {incident.affected_area}</p>}
           {incident.safety && <><h3>Safety instructions</h3><p>{incident.safety}</p></>}
           {incident.assignments?.length > 0 && <>

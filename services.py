@@ -174,11 +174,12 @@ def notify(db, uid, body, incident=None):
 
 
 def broadcast(db, district, body, exclude=None, lat=None, lng=None, radius=None):
+    excluded = exclude if isinstance(exclude, set) else {exclude}
     for uid, home, x, y in db.execute(
         """SELECT account_id,district,watch_lat,watch_lng FROM profiles JOIN accounts ON accounts.id=account_id
         WHERE role='civilian' AND (district=? OR watch_lat IS NOT NULL)""", (district,)
     ):
-        if uid == exclude:
+        if uid in excluded:
             continue
         if x is not None and y is not None and radius and lat is not None and lng is not None:
             a = math.sin(math.radians(x-lat)/2)**2 + math.cos(math.radians(lat))*math.cos(

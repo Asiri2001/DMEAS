@@ -257,6 +257,7 @@ function App() {
     try {
       const result = await applyIncidentAction(id, action, data);
       if (stillReviewing()) {
+        if (action === 'merge') window.location.hash = 'incident/' + result.id;
         setFeedback(result.message || `Incident updated. ${result.status}.`);
         await refresh();
       }

@@ -24,6 +24,9 @@ class LocationTest(unittest.TestCase):
         pending = app.incident_list(db,officer)[0]
         self.assertEqual(pending["reported_lat"],6.68)
         self.assertIsNone(pending["public_lat"])
+        self.assertEqual(pending["duplicates"][0]["id"],manual)
+        self.assertIsNone(pending["duplicates"][0]["metres"])
+        self.assertEqual(request.update_incident(db,key,"separate",dict(target_id=manual),officer)[0],200)
         area = dict(public_lat=6.681,public_lng=80.385,radius=2,confirm_area=True,safety="Review")
         for changes in [dict(public_lat=None,public_lng=None),dict(radius=None),dict(radius=0),
                         dict(radius=101),dict(confirm_area=False),dict(confirm_area="true")]:

@@ -1,5 +1,8 @@
 """DMEAS incident and alert service."""
 import argparse
+import math
+from datetime import datetime
+from collections import deque
 import csv
 import gzip
 from functools import lru_cache
@@ -64,12 +67,17 @@ def initialize(db):
         operations.seed_agencies(db)
         columns = {column[1] for column in db.execute("PRAGMA table_info(incidents)")}
         for name, declaration in {
+            "merged_into": "INTEGER REFERENCES incidents(id)",
             "owner_id": "INTEGER REFERENCES accounts(id)", "district": "TEXT", "affected_area": "TEXT",
             "public_lat": "REAL", "public_lng": "REAL", "assigned_team_id": "INTEGER REFERENCES teams(id)",
             "dispatch_instructions": "TEXT", "acknowledged_at": "TEXT",
         }.items():
             if name not in columns:
                 db.execute(f"ALTER TABLE incidents ADD COLUMN {name} {declaration}")
+        db.execute("CREATE INDEX IF NOT EXISTS merged_reports ON incidents(merged_into)")
+        db.execute("""CREATE TABLE IF NOT EXISTS separate_reports (
+            first_id INTEGER REFERENCES incidents(id), second_id INTEGER REFERENCES incidents(id),
+            PRIMARY KEY(first_id, second_id))""")
         services.migrate(db)
         db.execute("""CREATE TABLE IF NOT EXISTS assignments (
             incident_id INTEGER NOT NULL REFERENCES incidents(id),
@@ -108,13 +116,123 @@ def public_alerts(db):
     return alerts
 
 
+def duplicate_candidates(db, account):
+    """Only compare reports this officer can coordinate, within one hour of each other."""
+    if account["role"] != "officer":
+        return {}
+    scope, args = services.scope(account)
+    rows = db.execute(f"""SELECT * FROM incidents WHERE {scope} AND merged_into IS NULL
+        AND status IN ('Pending verification','Verified','Response dispatched','Under control')
+        ORDER BY created,id""", args)
+    separate = {tuple(sorted(r)) for r in db.execute("""
+        SELECT coalesce(a.merged_into,a.id),coalesce(b.merged_into,b.id)
+        FROM separate_reports s JOIN incidents a ON a.id=s.first_id JOIN incidents b ON b.id=s.second_id""")}
+    groups, matches = {}, {}
+    for row in rows:
+        if account["team_id"] and account["team_id"] not in (row["route_team"], row["assigned_team_id"]):
+            continue
+        try:
+            timestamp = datetime.fromisoformat(row["created"].replace("Z", "+00:00")).timestamp()
+        except ValueError:
+            continue
+        group = groups.setdefault((row["category"], row["simulation"]), deque())
+        while group and timestamp - group[0][0] > 3600:
+            group.popleft()
+        for earlier, other in group:
+            pair = tuple(sorted((row["id"], other["id"])))
+            if pair in separate:
+                continue
+            source, target = (row, other) if row["status"] == "Pending verification" else (other, row)
+            if source["status"] != "Pending verification":
+                continue
+            distance = match_distance(source, target)
+            if distance is False:
+                continue
+            matches.setdefault(source["id"], []).append(dict(
+                id=target["id"], reference=reference(target), title=target["title"],
+                location=target["location"], severity=target["severity"], status=target["status"],
+                description=target["description"], metres=distance, minutes=int((timestamp-earlier)/60)))
+        group.append((timestamp, row))
+    return matches
+
+
+def match_distance(source, target):
+    lat, lng = source["reported_lat"], source["reported_lng"]
+    x, y = target["public_lat"], target["public_lng"]
+    if x is None:
+        x, y = target["reported_lat"], target["reported_lng"]
+    if None in (lat, lng, x, y):
+        def landmark(r):
+            return " ".join(r["location"].casefold().split())
+        if source["district"] and source["district"] == target["district"] and landmark(source) == landmark(target):
+            return None
+        return False
+    a = math.sin(math.radians(x-lat)/2)**2 + math.cos(math.radians(lat))*math.cos(
+        math.radians(x))*math.sin(math.radians(y-lng)/2)**2
+    metres = 12742000 * math.asin(math.sqrt(min(1, a)))
+    return round(metres) if metres <= 500 else False
+
+
+def review_duplicate(db, row, action, data, account):
+    source, target = row["id"], positive_id(data, "target_id")
+    options = duplicate_candidates(db, account).get(source, [])
+    if not any(option["id"] == target for option in options):
+        return 409, {"error": "This match is no longer available. Refresh the incident queue."}
+    main = db.execute("SELECT * FROM incidents WHERE id=?", (target,)).fetchone()
+    actor = account["id"]
+    if action == "separate":
+        db.execute("INSERT INTO separate_reports VALUES (?,?)", sorted((source,target)))
+        for a,b in ((row,main),(main,row)):
+            record_history(db,a["id"],"Kept separate",f"Reviewed against {reference(b)}.",actor=actor)
+        record_audit(db,account,"Kept separate",f"{reference(row)} / {reference(main)}")
+        return 200, {"message": "Reports kept separate."}
+    if data.get("confirm") is not True:
+        raise ValueError("Confirm the report merge.")
+    moving = db.execute("SELECT id,owner_id FROM incidents WHERE id=? OR merged_into=?", (source,source)).fetchall()
+    # Keep the original report, evidence and owner. Flatten previous links on consolidation.
+    db.execute("UPDATE incidents SET merged_into=?,status='Merged' WHERE id=? OR merged_into=?",
+               (target,source,source))
+    note = f"{reference(row)} merged into {reference(main)}."
+    for key in (source,target):
+        record_history(db,key,"Report merged",note,actor=actor)
+    record_audit(db,account,"Report merged",note)
+    for child in moving:
+        services.notify(db,child["owner_id"],f"{note} Current status · {main['status']}",child["id"])
+    services.staff(db,target,actor,note)
+    return 200, {"message":note, "id":target}
+
+
 def incident_list(db, account):
     scope, params = services.scope(account)
     items = []
+    matches = duplicate_candidates(db, account)
+    incoming = {}
+    for source, candidates in matches.items():
+        for candidate in candidates:
+            incoming.setdefault(candidate["id"], []).append(source)
+    if account["role"] != "civilian":
+        scope = f"({scope}) AND merged_into IS NULL"
     for row in db.execute(f"SELECT * FROM incidents WHERE {scope} ORDER BY id DESC", params):
         item = dict(row)
         del item["owner_id"]
-        assignments = services.rows(db, "SELECT * FROM assignments WHERE incident_id=? ORDER BY team_id", (row["id"],))
+        if account["role"] == "officer":
+            item["duplicates"] = matches.get(row["id"], [])
+            item["review_ids"] = incoming.get(row["id"], [])
+        if account["role"] != "civilian":
+            linked = services.rows(db, """SELECT id,title,location,description,severity,created
+                FROM incidents WHERE merged_into=? ORDER BY id""", (row["id"],))
+            for child in linked:
+                child["reference"] = reference(child)
+            item["linked_reports"] = linked
+            if linked:
+                item["reporter_count"] = db.execute("""SELECT count(DISTINCT owner_id)
+                    FROM incidents WHERE id=? OR merged_into=?""", (row["id"],row["id"])).fetchone()[0]
+        if row["merged_into"]:
+            parent = db.execute("SELECT * FROM incidents WHERE id=?", (row["merged_into"],)).fetchone()
+            item["tracking_reference"] = reference(parent)
+            for field in ("status","safety","affected_area","public_lat","public_lng","radius","team"):
+                item[field] = parent[field]
+        assignments = services.rows(db, "SELECT * FROM assignments WHERE incident_id=? ORDER BY team_id", (row["merged_into"] or row["id"],))
         if assignments:
             item["team"] = " · ".join(a["name"] for a in assignments)
         if account["role"] == "responder":
@@ -130,17 +248,25 @@ def incident_list(db, account):
         item["reference"] = reference(item)
         history_sql = """SELECT status,note,created,actor_id,
             (SELECT name FROM profiles WHERE account_id=actor_id) AS actor_name
-            FROM history WHERE incident_id=?"""
+            FROM history WHERE """
         if account["role"] in ("officer", "responder"):
             item["messages"] = services.rows(db, """SELECT m.id,m.created,m.body,
                 coalesce(p.name,a.email) AS sender FROM messages m JOIN accounts a ON a.id=m.sender
                 LEFT JOIN profiles p ON p.account_id=m.sender WHERE incident_id=? ORDER BY m.id""", (item["id"],))
+        history_args = (item["id"],)
+        if row["merged_into"]:
+            history_sql += """((incident_id=? AND status IN ('Pending verification','Report merged'))
+                OR (incident_id=? AND status NOT IN ('Pending verification','Report merged')))"""
+            history_args += (row["merged_into"],)
+        else:
+            history_sql += "incident_id=?"
         if account["role"] == "civilian":
+            history_sql += " AND status!='Kept separate'"
             item.pop("dispatch_instructions")
             item.pop("assigned_team_id")
             item.pop("acknowledged_at")
             history_sql += " AND status NOT IN ('Assignment acknowledged', 'Progress update')"
-        item["history"] = [dict(event) for event in db.execute(history_sql + " ORDER BY id", (item["id"],))]
+        item["history"] = [dict(event) for event in db.execute(history_sql + " ORDER BY id", history_args)]
         for entry in item["history"]:
             actor = entry.pop("actor_id")
             name = entry.pop("actor_name")
@@ -151,6 +277,8 @@ def incident_list(db, account):
         item["evidence"] = [dict(photo) for photo in db.execute(
             "SELECT id, name, mime FROM evidence WHERE incident_id=? ORDER BY id", (item["id"],),
         )]
+        for child in item.get("linked_reports", []):
+            item["evidence"].extend(services.rows(db, "SELECT id,name,mime FROM evidence WHERE incident_id=?", (child["id"],)))
         items.append(item)
     return items
 
@@ -307,8 +435,10 @@ class Request:
                 self.send_data(403, {"error": "Incident-view permission is required."})
             elif photo:
                 scope, params = services.scope(account)
+                evidence_scope = "incident_id" if account["role"] == "civilian" else (
+                    "(SELECT coalesce(merged_into,id) FROM incidents WHERE id=evidence.incident_id)")
                 row = db.execute(
-                    f"SELECT mime, content FROM evidence WHERE id=? AND incident_id IN "
+                    f"SELECT mime, content FROM evidence WHERE id=? AND {evidence_scope} IN "
                     f"(SELECT id FROM incidents WHERE {scope})", (int(photo[1]), *params),
                 ).fetchone()
                 if row is None:
@@ -320,7 +450,7 @@ class Request:
 
     def do_POST(self):
         path = self.path
-        match = re.fullmatch(r"/api/incidents/([0-9]{1,18})/(pin|verify|reject|dispatch|add-team|remove-team|reassign|control|close|acknowledge|progress)", path)
+        match = re.fullmatch(r"/api/incidents/([0-9]{1,18})/(merge|separate|pin|verify|reject|dispatch|add-team|remove-team|reassign|control|close|acknowledge|progress)", path)
         admin = path.removeprefix("/api/admin/") if path.startswith("/api/admin/") else None
         if path != "/api/incidents" and path not in AUTH_ROUTES and not match and admin not in ADMIN_ACTIONS and path not in services.POST:
             self.send_data(404, {"error": "Action not found."})
@@ -451,6 +581,10 @@ class Request:
         status = NEXT.get((row["status"], action))
         if account.get("team_id") and account["team_id"] not in (row["route_team"], row["assigned_team_id"]):
             return 403, {"error": "Only coordinating officers can change the incident."}
+        if action in {"merge","separate"}:
+            return review_duplicate(db,row,action,data,account)
+        if action == "verify" and duplicate_candidates(db,account).get(incident):
+            return 409, {"error": "Review possible duplicates before verification."}
         if action in {"reassign", "add-team", "remove-team"} and row["status"] in {"Response dispatched", "Under control"}:
             status = row["status"]
         if row["simulation"] and action == "pin":
@@ -464,6 +598,9 @@ class Request:
             return 200, {"id": incident, "status": row["status"]}
         if status is None:
             return 409, {"error": "This action is unavailable at the current stage."}
+        reporters = db.execute("SELECT id,owner_id FROM incidents WHERE id=? OR merged_into=? ORDER BY id",
+                               (incident,incident)).fetchall()
+        owners = {r["owner_id"] for r in reporters}
         history_status = status
         if action in {"remove-team", "reassign"}:
             previous = (positive_id(data, "team_id") if action == "remove-team" else
@@ -504,7 +641,7 @@ class Request:
                 db.execute("""UPDATE incidents SET safety=?, affected_area=?, public_lat=?, public_lng=?,
                             published=?, radius=?, district=? WHERE id=?""",
                            (note, area, latitude, longitude, now(), radius, district, incident))
-                services.broadcast(db,district,f"{row['severity']} {row['category']} · {area} · {note}",row['owner_id'], latitude, longitude, radius)
+                services.broadcast(db,district,f"{row['severity']} {row['category']} · {area} · {note}",owners, latitude, longitude, radius)
                 db.execute("INSERT INTO notification_events (incident_id,event,created) VALUES (?,?,?)",
                        (incident, "Published in-app alert", now()))
         elif action in {"dispatch", "reassign", "add-team"}:
@@ -545,13 +682,18 @@ class Request:
         if action == 'verify':
             body += f" · {area} · {note}"
         services.notify(db,row['owner_id'],body,incident)
+        seen = {row["owner_id"]}
+        for child in reporters:
+            if child["owner_id"] not in seen:
+                services.notify(db,child["owner_id"],body,child["id"])
+                seen.add(child["owner_id"])
         if action in {"remove-team", "reassign"}:
             for member in db.execute("SELECT id FROM accounts WHERE team_id=? AND role IN ('officer','responder') AND id<>?", (previous,account["id"])):
                 services.notify(db, member[0], f"{reference(row)} · Your team's assignment has ended.", incident)
         services.staff(db,incident,account['id'],body)
         if not row['simulation'] and action in ('dispatch','control','close'):
             services.broadcast(db,row['district'],f"{body} · {row['category']} · {row['affected_area']}",
-                               row['owner_id'],row['public_lat'],row['public_lng'],row['radius'])
+                               owners,row['public_lat'],row['public_lng'],row['radius'])
         record_audit(db, account, ("Simulation · " if row["simulation"] else "") + history_status, reference({"id": incident, "created": row["created"]}))
         return 200, {"id": incident, "status": status}
 
