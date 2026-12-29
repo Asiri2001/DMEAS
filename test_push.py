@@ -33,7 +33,7 @@ class PushTests(unittest.TestCase):
         create(dict(report, simulation=True))
         self.assertFalse(self.db.execute("SELECT 1 FROM deliveries").fetchone())
         key = create(report)
-        for action, data in [("verify", dict(safety="Review")), ("dispatch", dict(team_id=1, instructions="Inspect"))]:
+        for action, data in [("verify", dict(safety="Review", public_lat=6.04, public_lng=80.21, radius=2, confirm_area=True)), ("dispatch", dict(team_id=1, instructions="Inspect"))]:
             self.request.update_incident(self.db, key, action, data, self.users["officer"])
         self.db.commit()
         with patch("delivery.deliver") as send:

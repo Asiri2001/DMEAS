@@ -66,7 +66,7 @@ def migrate(db):
         "profiles": {"watch_lat":"REAL", "watch_lng":"REAL"},
         "facilities": {"coordinates_source":"TEXT", "source":"TEXT", "availability":"TEXT", "checked":"TEXT", "expires":"TEXT"},
         "history": {"actor_id": "INTEGER REFERENCES accounts(id)"},
-        "incidents": {"simulation": "INTEGER NOT NULL DEFAULT 0", "route_team": "INTEGER REFERENCES teams(id)", "radius": "REAL", "published": "TEXT"},
+        "incidents": {"reported_lat":"REAL", "reported_lng":"REAL", "simulation": "INTEGER NOT NULL DEFAULT 0", "route_team": "INTEGER REFERENCES teams(id)", "radius": "REAL", "published": "TEXT"},
     }.items():
         columns = {row[1] for row in db.execute(f"PRAGMA table_info({table})")}
         for field, declaration in fields.items():

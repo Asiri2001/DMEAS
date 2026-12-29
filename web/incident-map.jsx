@@ -159,7 +159,7 @@ export function IncidentMap({ alerts, selectedId, facilities = noFacilities }) {
   );
 }
 
-export function PinPicker({ value, onChange }) {
+export function PinPicker({ value, onChange, radius = 0 }) {
   const container = useRef(null);
   const map = useRef(null);
   const marker = useRef(null);
@@ -182,8 +182,14 @@ export function PinPicker({ value, onChange }) {
     })}).addTo(map.current);
     point.on('dragend', () => change.current(point.getLatLng()));
     marker.current = point;
-    map.current.panTo(value);
+    map.current.setView(value, Math.max(map.current.getZoom(), 14), {animate:false});
   },[value]);
+  useEffect(() => {
+    if (!value || !(radius > 0 && radius <= 100)) return;
+    const circle = L.circle(value, {radius:radius*1000, interactive:false, weight:2}).addTo(map.current);
+    map.current.fitBounds(circle.getBounds(), {padding:[12,12],maxZoom:17,animate:false});
+    return () => circle.remove();
+  },[value,radius]);
   return <div><div ref={container} className="pin-picker" aria-label="Select location" />
     <p className="muted">{value ? value.lat.toFixed(5)+', '+value.lng.toFixed(5)+' · Drag to adjust' : 'Click the map to place a pin.'}</p></div>;
 }

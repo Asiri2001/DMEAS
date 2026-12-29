@@ -1,6 +1,8 @@
 """DMEAS incident and alert service."""
 import argparse
 import csv
+import gzip
+from functools import lru_cache
 import services
 import delivery
 import push_config
@@ -149,6 +151,25 @@ def position(data):
     return round(lat, 5), round(lng, 5)
 
 
+@lru_cache(maxsize=1)
+def place_index():
+    with gzip.open(ROOT / "places.json.gz", "rt") as source:
+        return json.load(source)
+
+
+def confirmed_area(data):
+    lat, lng = position(data)
+    if lat is None or data.get("confirm_area") is not True:
+        raise ValueError("Confirm the public pin and affected radius before publishing.")
+    try:
+        radius = float(data.get("radius"))
+    except (TypeError, ValueError, OverflowError):
+        raise ValueError("Enter an affected radius in kilometres.") from None
+    if isinstance(data["radius"], bool) or not 0.001 <= radius <= 100:
+        raise ValueError("Radius must be between 0.001 and 100 km.")
+    return lat, lng, radius
+
+
 class Request:
     def __init__(self, environ, start_response, database, public_origin):
         self.environ = environ
@@ -189,6 +210,13 @@ class Request:
 
     def do_GET(self):
         path = self.path
+        if path.startswith("/api/places/"):
+            district = path.removeprefix("/api/places/").replace("-", " ")
+            if district not in DISTRICTS:
+                self.send_data(404, {"error": "Unknown district."})
+            else:
+                self.send_data(200, place_index()[district])
+            return
         public_files = {
             "/push.js": "text/javascript",
             "/manifest.webmanifest": "application/manifest+json",
@@ -371,6 +399,7 @@ class Request:
         if category not in CATEGORIES or severity not in SEVERITIES:
             raise ValueError("Choose a valid category and severity.")
         district = lookup_choice(data, "district", DISTRICTS)
+        reported = position({"public_lat": data.get("reported_lat"), "public_lng": data.get("reported_lng")})
         photos = photos_from(data)
         status, created = "Pending verification", now()
         incident = db.execute(
@@ -382,7 +411,7 @@ class Request:
                        ((incident, *photo) for photo in photos))
         route = db.execute("SELECT team_id FROM routing_rules WHERE district=? AND category=?", (district,category)).fetchone()
         route_team = route[0] if route else account.get("team_id")
-        db.execute("UPDATE incidents SET route_team=? WHERE id=?", (route_team,incident))
+        db.execute("UPDATE incidents SET route_team=?,reported_lat=?,reported_lng=? WHERE id=?", (route_team,*reported,incident))
         record_history(db, incident, status, "Report received.", created, owner)
         record_audit(db, account, "Simulation submitted" if simulation else "Report submitted", str(incident))
         if severity == "Critical":
@@ -403,13 +432,7 @@ class Request:
         if row["simulation"] and action == "pin":
             raise ValueError("Simulations cannot publish a map pin.")
         if action == "pin" and row["status"] in ("Verified", "Response dispatched", "Under control"):
-            latitude, longitude = position(data)
-            try:
-                radius = float(data.get("radius") or 0)
-            except (TypeError, ValueError, OverflowError):
-                raise ValueError("Invalid affected radius.") from None
-            if latitude is None or not 0 <= radius <= 100:
-                raise ValueError("Select a public pin and a radius up to 100 km.")
+            latitude, longitude, radius = confirmed_area(data)
             db.execute("UPDATE incidents SET public_lat=?,public_lng=?,radius=? WHERE id=?",
                        (latitude, longitude, radius, incident))
             record_history(db, incident, "Map updated", "Officer updated the public location.", actor=account["id"])
@@ -421,15 +444,10 @@ class Request:
         if action == "verify":
             note = required(data, "safety", 1000)
             area = required(data, "affected_area", 200) if "affected_area" in data else row["district"]
-            latitude, longitude = position(data)
-            if latitude is not None and not area:
-                raise ValueError("Enter the affected area before publishing a map pin.")
-            try:
-                radius = float(data.get("radius") or 0)
-            except (ValueError, TypeError, OverflowError):
-                raise ValueError("Enter a valid affected radius.") from None
-            if not 0 <= radius <= 100 or (radius and latitude is None):
-                raise ValueError('Use a public pin for an affected radius up to 100 km.')
+            if not row["simulation"]:
+                latitude, longitude, radius = confirmed_area(data)
+                if not area:
+                    raise ValueError("Enter the affected area before publishing.")
             district = lookup_choice(data, 'district', DISTRICTS) if data.get('district') else row['district']
             if row["simulation"]:
                 # Record instructions only in private history, never in public alert fields.

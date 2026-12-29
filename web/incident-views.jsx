@@ -1,6 +1,7 @@
-import { useMemo, useState } from 'react';
+import { PlaceSearch, coordinates } from './location-search.jsx';
+import { useMemo, useRef, useState } from 'react';
 import { actions, activeAlerts, categories, severities, verificationPending } from './incident.js';
-import { Coordination, District } from './tools.jsx';
+import { Coordination } from './tools.jsx';
 import { hasPublicPin, IncidentMap, PinPicker } from './incident-map.jsx';
 
 const dateFormatter = new Intl.DateTimeFormat('en-LK', {
@@ -47,9 +48,18 @@ export function ReportForm({ onReport, districts, canSimulate }) {
   const [pending, setPending] = useState(false);
   const [location, setLocation] = useState('');
   const [pin, setPin] = useState(null);
+  const [district,setDistrict] = useState('');
+  const gpsRequest = useRef(0);
   function selectLocation(point) {
-    setPin(point);
-    setLocation(point.lat.toFixed(5)+', '+point.lng.toFixed(5));
+    gpsRequest.current++;
+    const text = point.lat.toFixed(5)+', '+point.lng.toFixed(5);
+    if (!coordinates(text)) {
+      setGpsStatus('Select a location in Sri Lanka.');
+      return;
+    }
+    setPin(coordinates(text));
+    if (!location.trim() || coordinates(location)) setLocation(text);
+    setGpsStatus('Check the pin below. Drag to correct it or clear it for a text-only report.');
   }
   const [gpsStatus, setGpsStatus] = useState('You can enter the location manually.');
   const [photoError, setPhotoError] = useState('');
@@ -61,10 +71,12 @@ export function ReportForm({ onReport, districts, canSimulate }) {
       return;
     }
     setGpsStatus('Finding your location…');
+    const current = ++gpsRequest.current;
     navigator.geolocation.getCurrentPosition(({ coords }) => {
+      if (current !== gpsRequest.current) return;
       selectLocation({lat:coords.latitude,lng:coords.longitude});
-      setGpsStatus('Coordinates added. You can include a landmark.');
     }, () => {
+      if (current !== gpsRequest.current) return;
       setGpsStatus('Location could not be found. Enter a district and landmark.');
     }, { timeout: 8000 });
   }
@@ -84,7 +96,7 @@ export function ReportForm({ onReport, districts, canSimulate }) {
     }
     setPending(true);
     try {
-      await onReport({ ...Object.fromEntries(fields), simulation, photos: await Promise.all(photos.map(photoData)) });
+      await onReport({ ...Object.fromEntries(fields), reported_lat:pin?.lat, reported_lng:pin?.lng, simulation, photos: await Promise.all(photos.map(photoData)) });
     } catch (error) {
       setPhotoError(error.message);
     } finally {
@@ -122,14 +134,26 @@ export function ReportForm({ onReport, districts, canSimulate }) {
           </section>
           <section className="panel">
             <h2>2. Where is it?</h2>
-            <label>District<select name="district" defaultValue="" required>
+            <label>District<select name="district" value={district} required onChange={event => {
+              gpsRequest.current++; setDistrict(event.target.value); setPin(null);
+              if (coordinates(location)) setLocation('');
+              setGpsStatus('You can enter the location manually.');
+            }}>
               <option value="">Select a district</option>{districts.map(district => <option key={district}>{district}</option>)}
             </select></label>
             <label>
               Nearest landmark or coordinates
               <input name="location" maxLength={160} placeholder="Example: Ratnapura, Muwagama junction"
-                value={location} onChange={event => { setPin(null); setLocation(event.target.value); }} required />
+                value={location} onChange={event => {
+                  gpsRequest.current++; setPin(coordinates(event.target.value)); setLocation(event.target.value);
+                  setGpsStatus('GPS is optional. A district and landmark are enough to report.');
+                }} required />
             </label>
+            {!pin && <PlaceSearch district={district} query={location} onSelect={selectLocation} />}
+            {pin && <button type="button" className="secondary" onClick={() => {
+              gpsRequest.current++; setPin(null); if (coordinates(location)) setLocation('');
+              setGpsStatus('Pin cleared. Enter a landmark or select another point.');
+            }}>Clear pin</button>}
             <button type="button" className="secondary" onClick={locate}>Use current location</button>
             <p className="muted" role="status">{gpsStatus}</p>
             <PinPicker value={pin} onChange={selectLocation} />
@@ -231,7 +255,15 @@ export function IncidentQueue({ incidents }) {
 }
 
 function VerificationForm({ incident, pending, submit, districts }) {
-  const [pin,setPin] = useState(null);
+  const [pin,setPin] = useState(() => incident.reported_lat != null ?
+    {lat:incident.reported_lat,lng:incident.reported_lng} : coordinates(incident.location));
+  const [district,setDistrict] = useState(incident.district || '');
+  const [query,setQuery] = useState(incident.location);
+  const [radius,setRadius] = useState('');
+  function choose(point) {
+    setPin({lat:+point.lat.toFixed(5),lng:+point.lng.toFixed(5)});
+    setPreview(null);
+  }
   const [preview, setPreview] = useState(null);
   function prepare(event) {
     event.preventDefault();
@@ -241,23 +273,39 @@ function VerificationForm({ incident, pending, submit, districts }) {
     <div className="verification-form">
       {!!incident.simulation && <p>Internal simulation. No public warning, map pin or notifications.</p>}
       <form onSubmit={prepare} onInput={() => setPreview(null)}>
-        <District districts={districts} value={incident.district} />
+        <label>District<select name="district" value={district} required onChange={e => {
+          setDistrict(e.target.value); setPin(null); setPreview(null);
+        }}><option value="">Select district</option>{districts.map(d => <option key={d}>{d}</option>)}</select></label>
         <label>Confirmed affected area<input name="affected_area" defaultValue={incident.district ?? ''} maxLength={200} required /></label>
         <label>{incident.simulation ? "Internal instructions" : "Public safety instructions"}<textarea name="safety" maxLength={1000} required /></label>
-        {!incident.simulation && <><PinPicker value={pin} onChange={point => {setPin(point);setPreview(null);}} />
-        <fieldset key={pin ? pin.lat+','+pin.lng : 'manual'} className="coordinate-fields"><legend>Approved public map pin (optional)</legend>
-          <label>Latitude<input name="public_lat" defaultValue={pin?.lat} type="number" min="5" max="10" step="any" /></label>
-          <label>Longitude<input name="public_lng" defaultValue={pin?.lng} type="number" min="79" max="83" step="any" /></label>
-        </fieldset>
-        <label>Affected radius (km, optional)<input name="radius" type="number" min="0" max="100" step="any" /></label></>}
-        <button type="submit" className="secondary" disabled={pending}>{incident.simulation ? 'Preview simulation' : 'Preview alert'}</button>
+        {!incident.simulation && <>
+          <label>Find reported place<input value={query} onChange={e => {
+            setQuery(e.target.value); setPin(coordinates(e.target.value)); setPreview(null);
+          }} /></label>
+          {!pin && <PlaceSearch district={district} query={query} onSelect={choose} />}
+          <p>Check the proposed location before making it public. Click the map or drag the pin to correct it.</p>
+          <label>Affected radius (km)<input name="radius" type="number" min="0.001" max="100" step="any"
+            value={radius} required onChange={e => {setRadius(e.target.value);setPreview(null);}} /></label>
+          <PinPicker value={pin} radius={Number(radius)} onChange={choose} />
+          <input type="hidden" name="public_lat" value={pin?.lat ?? ''} />
+          <input type="hidden" name="public_lng" value={pin?.lng ?? ''} />
+          {!pin && <p className="muted">Select a pin to preview this alert.</p>}
+        </>}
+        <button type="submit" className="secondary" disabled={pending || (!incident.simulation && !pin)}>{incident.simulation ? 'Preview simulation' : 'Preview alert'}</button>
       </form>
       {preview && <div className="alert-preview">
         <h3>{incident.simulation ? 'Internal preview' : 'Public alert preview'}</h3>
         <p><SeverityBadge severity={incident.severity} /> <strong>{incident.category} alert</strong></p>
         <p>{preview.district} · {preview.affected_area} {preview.radius && "· "+preview.radius+" km"}</p><p>{preview.safety}</p>
         {(preview.public_lat || preview.public_lng) && <p className="muted">Public map pin · {preview.public_lat}, {preview.public_lng}</p>}
-        <button disabled={pending} onClick={() => submit('verify', preview)}>{incident.simulation ? 'Verify internal simulation' : 'Verify and publish alert'}</button>
+        <form onSubmit={event => {
+          event.preventDefault();
+          submit('verify', {...preview, confirm_area:event.currentTarget.elements.confirm?.checked === true});
+        }}>
+          {!incident.simulation && <label className="check-row"><input name="confirm" type="checkbox" required />
+            I confirm the public pin and affected radius.</label>}
+          <button disabled={pending}>{incident.simulation ? 'Verify internal simulation' : 'Verify and publish alert'}</button>
+        </form>
       </div>}
     </div>
   );
@@ -290,6 +338,7 @@ function DispatchForm({ incident, catalog, pending, reassign, submit }) {
 
 function DecisionForms({ incident, catalog, onAction }) {
   const [pending, setPending] = useState(false);
+  const [editRadius,setEditRadius] = useState(incident.radius || '');
   const [point, setPoint] = useState(() => hasPublicPin(incident)
     ? {lat: incident.public_lat, lng: incident.public_lng} : null);
   const controls = actions[incident.status] ?? [];
@@ -315,10 +364,11 @@ function DecisionForms({ incident, catalog, onAction }) {
         <summary>Update public map location</summary>
         <form onSubmit={event => {
           event.preventDefault();
-          submit('pin', {public_lat:point.lat, public_lng:point.lng, radius:event.currentTarget.elements.pinRadius.value});
+          submit('pin', {public_lat:point.lat, public_lng:point.lng, radius:editRadius, confirm_area:event.currentTarget.elements.confirm.checked});
         }}>
-          <PinPicker value={point} onChange={setPoint} />
-          <label>Affected radius (km)<input name="pinRadius" type="number" min="0" max="100" step="any" defaultValue={incident.radius || 0} /></label>
+          <PinPicker value={point} radius={Number(editRadius)} onChange={setPoint} />
+          <label>Affected radius (km)<input name="pinRadius" type="number" min="0.001" max="100" step="any" required value={editRadius} onChange={e => setEditRadius(e.target.value)} /></label>
+          <label className="check-row" key={[point?.lat,point?.lng,editRadius].join(':')}><input name="confirm" type="checkbox" required />I confirm the corrected pin and affected radius.</label>
           <button disabled={pending || !point}>Publish corrected pin</button>
         </form>
       </details>}

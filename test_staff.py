@@ -70,7 +70,7 @@ class DispatchSafetyTest(unittest.TestCase):
             self.assertEqual(self.db.execute(f"SELECT count(*) FROM {table}").fetchone()[0], 0)
         data["simulation"] = False
         key = self.request.create_incident(self.db, data, user)["id"]
-        update("verify", safety="Public")
+        update("verify", safety="Public", public_lat=6.04, public_lng=80.21, radius=2, confirm_area=True)
         self.assertEqual([a["id"] for a in app.public_alerts(self.db)], [key])
 
     def test_staffing_required_throughout_assignment(self):
