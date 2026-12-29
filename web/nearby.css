@@ -1,0 +1,16 @@
+.nearby { background: #edf6ff; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.nearby-controls, .nearby article { padding: 14px 32px; }
+.nearby-controls, .nearby-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.nearby-controls { justify-content: space-between; }
+.nearby-controls > div:first-child { flex: 1 1 320px; }
+.nearby p { margin: 3px 0 0; }
+.nearby-controls p, .nearby-controls span { color: var(--muted); font-size: 14px; }
+.nearby article { background: #fff1f1; border-top: 1px solid #efc6cc; border-left: 4px solid #b92532; }
+.nearby article strong { color: #981425; }
+.nearby article a { display: inline-block; margin-top: 6px; font-weight: 650; }
+@media (max-width:880px) { .nearby-controls, .nearby article { padding-inline:20px; } }
+@media (max-width:680px) {
+  .nearby-controls, .nearby article { padding-inline:16px; }
+  .nearby-actions button { min-height:44px; }
+}
+@media print { .nearby { display:none; } }

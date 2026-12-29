@@ -1,3 +1,4 @@
+import { Nearby } from './nearby.jsx';
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
@@ -332,6 +333,7 @@ function App() {
           </div>}
         </header>
         <InstallApp />
+        {role === "civilian" && <Nearby key={account.id} />}
         <div id="feedback" role="status" aria-live="polite">{feedback}</div>
         <main id="view" onClick={clearLinkFeedback}>
           {!accountPage && loadError && (
