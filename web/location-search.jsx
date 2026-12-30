@@ -7,6 +7,13 @@ export function coordinates(text) {
   return lat >= 5 && lat <= 10 && lng >= 79 && lng <= 83 ? {lat,lng} : null;
 }
 
+// A search result replaces the query. Moving the pin keeps a typed landmark.
+export function locationText(current, point) {
+  if (point.name) return point.name;
+  if (current.trim() && !coordinates(current)) return current;
+  return point.lat.toFixed(5) + ', ' + point.lng.toFixed(5);
+}
+
 function normal(text) {
   return text.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[^\p{L}\p{M}\d]+/gu,' ').trim();
 }
@@ -35,7 +42,7 @@ export function PlaceSearch({district, query, onSelect}) {
     <p role="status">{results.length ? 'Choose an approximate location, then adjust the pin.' : 'No match. Try the nearest town or place a pin manually.'}</p>
     {results.map(({name,lat,lng}) => <button key={[name,lat,lng].join(':')} className="secondary" type="button"
       style={{display:'block',width:'100%',marginBottom:6,whiteSpace:'normal'}}
-      onClick={() => onSelect({lat,lng})}>{name} · {district} ({lat}, {lng})</button>)}
+      onClick={() => onSelect({name,lat,lng})}>{name} · {district} ({lat}, {lng})</button>)}
     <small>Places from <a href="https://www.geonames.org/" target="_blank" rel="noreferrer">GeoNames</a> · <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a> · filtered and rounded</small>
   </div>;
 }

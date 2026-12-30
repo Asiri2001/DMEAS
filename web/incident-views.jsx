@@ -1,5 +1,5 @@
 import { Sharing, RouteEditor, useLayers } from './field.jsx';
-import { PlaceSearch, coordinates } from './location-search.jsx';
+import { PlaceSearch, coordinates, locationText } from './location-search.jsx';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { actions, activeAlerts, categories, severities, verificationPending } from './incident.js';
 import { Coordination } from './tools.jsx';
@@ -59,7 +59,7 @@ export function ReportForm({ onReport, districts, canSimulate, offline }) {
       return;
     }
     setPin(coordinates(text));
-    if (!location.trim() || coordinates(location)) setLocation(text);
+    setLocation(locationText(location, point));
     setGpsStatus('Check the pin below. Drag to correct it or clear it for a text-only report.');
   }
   const [gpsStatus, setGpsStatus] = useState('You can enter the location manually.');
@@ -318,6 +318,7 @@ function VerificationForm({ incident, pending, submit, districts }) {
   const [radius,setRadius] = useState('');
   function choose(point) {
     setPin({lat:+point.lat.toFixed(5),lng:+point.lng.toFixed(5)});
+    setQuery(locationText(query, point));
     setPreview(null);
   }
   const [preview, setPreview] = useState(null);
