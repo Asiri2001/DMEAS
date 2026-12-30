@@ -70,7 +70,7 @@ function AccountForm({ registering, onSubmit }) {
       <h1>{heading}</h1>
       {!registering && location.search === '?reset' &&
         <p role="status">Password updated. Sign in with your new password.</p>}
-      <p className="sub">{registering ? 'Create an account to submit and track disaster reports.' : 'Open your DMEAS workspace.'}</p>
+      <p className="sub">{registering ? 'Submit and track disaster reports. Email notifications are on by default for real addresses. Change this in My profile.' : 'Open your DMEAS workspace.'}</p>
       <form onSubmit={submit}>
         <label>Email<input name="email" type="email" autoComplete="username" maxLength={254} required /></label>
         <PasswordField creating={registering} />

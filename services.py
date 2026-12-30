@@ -8,7 +8,7 @@ import secrets
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 
-from accounts import authenticate, email_address, password_hash, validate_password
+from accounts import authenticate, email_address, notification_email_eligible, password_hash, validate_password
 from operations import (
     DISTRICTS,
     lookup_choice,
@@ -63,7 +63,24 @@ POST = {
 GET = {"/api/field","/api/community", "/api/me"}
 
 
+def migrate_email_defaults(db):
+    # A saved profile required a district. Staff setup, GPS and push could create
+    # partial rows without a preference. Preserve every completed profile choice.
+    db.execute("CREATE TABLE IF NOT EXISTS notification_migrations (name TEXT PRIMARY KEY)")
+    if not db.execute("INSERT OR IGNORE INTO notification_migrations VALUES ('default_mail_v1')").rowcount:
+        return
+    candidates = db.execute("""SELECT a.id,a.email FROM accounts a
+        LEFT JOIN profiles p ON p.account_id=a.id WHERE p.district IS NULL
+        AND NOT EXISTS (SELECT 1 FROM audit_events e WHERE e.actor_id=a.id AND e.action='Profile updated')""").fetchall()
+    db.executemany("""INSERT INTO profiles(account_id,mail) VALUES (?,1)
+        ON CONFLICT(account_id) DO UPDATE SET mail=1""",
+        ((uid,) for uid, email in candidates if notification_email_eligible(email)))
+    db.execute("""UPDATE profiles SET mail=0 WHERE mail=1 AND account_id IN
+        (SELECT id FROM accounts WHERE lower(email) LIKE '%.test')""")
+
+
 def migrate(db):
+    migrate_email_defaults(db)
     for table, fields in {
         "deliveries": {"attempts":"INTEGER DEFAULT 0","due":"INTEGER"},
         "notices": {"warning":"INTEGER"},
@@ -130,6 +147,7 @@ def personal(db, account):
         "unit": next(iter(rows(db, """SELECT a.name AS agency,t.name AS team FROM teams t
             JOIN agencies a ON a.id=t.agency_id WHERE t.id=?""", (account["team_id"],))), None),
         "profile": dict(profile) if profile else {},
+        "emailEligible": notification_email_eligible(account["email"]),
         "notices": rows(db, "SELECT * FROM notices WHERE recipient=? ORDER BY id DESC LIMIT 100", (uid,)),
         "mailStatus": next((r[0] for r in db.execute("""SELECT d.status FROM deliveries d
             JOIN notices n ON n.id=d.notice_id WHERE n.recipient=? AND d.channel='mail'
@@ -275,10 +293,9 @@ def save_profile(db, uid, data, position):
         raise ValueError("Enter a Sri Lankan mobile number.")
     if data.get("mail"):
         email = db.execute("SELECT email FROM accounts WHERE id=?", (uid,)).fetchone()[0]
-        if email.lower().endswith(".test"):
+        if not notification_email_eligible(email):
             raise ValueError("Email notifications require a real account email address.")
-        if not configured("mail"):
-            raise ValueError("Email notifications are unavailable.")
+
     current = db.execute("SELECT push,subscription FROM profiles WHERE account_id=?", (uid,)).fetchone()
     db.execute(
         """INSERT OR REPLACE INTO profiles(account_id,name,mobile,district,mail,sms,push,subscription,watch_lat,watch_lng)

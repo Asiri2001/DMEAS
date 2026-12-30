@@ -129,12 +129,13 @@ export function Profile({ me, districts, refresh, account }) {
           <input type="hidden" name="public_lat" value={watch?.lat ?? ''} />
           <input type="hidden" name="public_lng" value={watch?.lng ?? ''} />
         </details>}
-        <p className="muted">Your inbox uses your saved point or district for alerts and includes report updates. Live GPS only filters this device’s display. Choose additional channels below.</p>
+        <p className="muted">Email is on by default for real addresses. Clear Email and save your preferences to opt out.
+          {account.role === 'civilian' && ' Area alerts use a shared location, saved point or district.'}</p>
         {Object.entries({mail:'Email',sms:'SMS'}).map(([key,title]) => {
-          const placeholder = key === 'mail' && account.email.toLowerCase().endsWith('.test');
-          const available = channels[key] && !placeholder;
+          const placeholder = key === 'mail' && !me.emailEligible;
+          const available = key === 'mail' ? !placeholder : channels[key];
           return <label className="check-row" key={key}><input name={key} type="checkbox" value="yes"
-            defaultChecked={!!profile[key]} disabled={!available} />{title}{placeholder ? ' · requires a real account email' : !available && ' · unavailable'}</label>;
+            defaultChecked={!!profile[key]} disabled={!available} />{title}{placeholder ? ' · requires a real account email' : !channels[key] && ' · delivery unavailable'}</label>;
         })}
       </Submit>
       {me.mailStatus && <p className="muted">Last email attempt · {me.mailStatus}</p>}

@@ -51,6 +51,12 @@ def email_address(value):
     return email
 
 
+def notification_email_eligible(email):
+    domain = email.rsplit("@", 1)[-1].lower().rstrip(".")
+    return not ("." + domain).endswith((".test", ".invalid", ".localhost", ".example",
+                                         ".example.com", ".example.net", ".example.org"))
+
+
 def password_hash(password, salt):
     return pbkdf2_hmac("sha256", password.encode("utf-8"), salt, WORK_FACTOR)
 
@@ -77,6 +83,8 @@ def create_account(db, email, password, role, incident_access=False):
     )
     if cursor.rowcount == 0:
         return None
+    if notification_email_eligible(email):
+        db.execute("INSERT INTO profiles(account_id,mail) VALUES(?,1)", (cursor.lastrowid,))
     return {"id": cursor.lastrowid, "email": email, "role": role, "team_id": None, "incident_access": bool(incident_access)}
 
 

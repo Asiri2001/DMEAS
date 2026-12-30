@@ -218,7 +218,8 @@ def admin_action(db, action, data, actor):
         if not user:
             return 409, {"error": "This email already has an account."}
         db.execute("UPDATE accounts SET team_id=? WHERE id=?", (team, user["id"]))
-        db.execute("INSERT INTO profiles(account_id,name) VALUES (?,?)", (user["id"], name))
+        db.execute("""INSERT INTO profiles(account_id,name) VALUES (?,?)
+                      ON CONFLICT(account_id) DO UPDATE SET name=excluded.name""", (user["id"], name))
         record_audit(db, actor, "Staff account created", f"{email} · {role} · team {team}")
         return 201, {"message": f"Created {role} account for {email}."}
     if action == "accounts":
