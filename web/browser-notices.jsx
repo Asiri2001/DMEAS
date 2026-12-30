@@ -1,3 +1,4 @@
+import { registerWorker } from './install.jsx';
 import { useEffect, useState } from 'react';
 import { request } from './incident.js';
 
@@ -30,7 +31,7 @@ export function BrowserNotices({ accountId }) {
         setError('Allow notifications in your browser settings to enable alerts.');
         return;
       }
-      await navigator.serviceWorker.register('/push.js');
+      await registerWorker();
       await navigator.serviceWorker.ready;
       const me = await request('/api/me');
       if (me.account_id !== accountId) return;

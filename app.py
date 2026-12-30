@@ -52,6 +52,10 @@ CREATE TABLE IF NOT EXISTS incidents (
     severity TEXT NOT NULL, location TEXT NOT NULL, description TEXT NOT NULL,
     status TEXT NOT NULL, safety TEXT, team TEXT, created TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS report_receipts (
+    request_id TEXT PRIMARY KEY, owner_id INTEGER NOT NULL REFERENCES accounts(id),
+    incident_id INTEGER NOT NULL UNIQUE REFERENCES incidents(id), forwarded INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS history (
     id INTEGER PRIMARY KEY, incident_id INTEGER NOT NULL REFERENCES incidents(id),
     status TEXT NOT NULL, note TEXT NOT NULL, created TEXT NOT NULL
@@ -552,7 +556,26 @@ class Request:
             return self.update_incident(db, int(match[1]), action, data, account)
         if account["role"] not in ("civilian", "officer"):
             return 403, {"error": "Use a civilian account to submit a report."}
-        return 201, self.create_incident(db, data, account)
+        # BEGIN IMMEDIATE serializes retries, including two tabs reconnecting at once.
+        if "request_id" not in data and "reporter_id" not in data:
+            return 201, self.create_incident(db, data, account)
+        key = data.get("request_id")
+        if not isinstance(key, str) or not re.fullmatch(r"[0-9a-f]{32}", key):
+            raise ValueError("Invalid report request ID.")
+        if data.get("reporter_id") != account["id"]:
+            return 409, {"error": "Sign in with the original reporting account."}
+        prior = db.execute(
+            """SELECT i.id, i.created, r.forwarded, r.owner_id FROM report_receipts r
+               JOIN incidents i ON i.id=r.incident_id WHERE r.request_id=?""", (key,)
+        ).fetchone()
+        if prior:
+            if prior["owner_id"] != account["id"]:
+                return 409, {"error": "This receipt belongs to another account."}
+            return 200, {"id": prior["id"], "reference": reference(prior), "forwarded": bool(prior["forwarded"])}
+        result = self.create_incident(db, data, account)
+        db.execute("INSERT INTO report_receipts VALUES (?,?,?,?)",
+                   (key, account["id"], result["id"], result["forwarded"]))
+        return 201, result
 
     def create_incident(self, db, data, account):
         owner = account["id"]
@@ -584,7 +607,11 @@ class Request:
         route = db.execute("SELECT team_id FROM routing_rules WHERE district=? AND category=?", (district,category)).fetchone()
         route_team = route[0] if route else account.get("team_id")
         db.execute("UPDATE incidents SET route_team=?,reported_lat=?,reported_lng=? WHERE id=?", (route_team,*reported,incident))
-        record_history(db, incident, status, "Report received.", created, owner)
+        note = "Report received."
+        if data.get("saved_at"):
+            saved = datetime.strptime(required(data, "saved_at", 32), "%Y-%m-%dT%H:%M:%S.%fZ")
+            note += f" Saved on device at {saved:%Y-%m-%d %H:%M UTC} (device clock)."
+        record_history(db, incident, status, note, created, owner)
         record_audit(db, account, "Simulation submitted" if simulation else "Report submitted", str(incident))
         if severity == "Critical":
             for admin in db.execute("SELECT id FROM accounts WHERE role='admin' AND incident_access=1"):

@@ -45,7 +45,7 @@ function photoData(file) {
   });
 }
 
-export function ReportForm({ onReport, districts, canSimulate }) {
+export function ReportForm({ onReport, districts, canSimulate, offline }) {
   const [pending, setPending] = useState(false);
   const [location, setLocation] = useState('');
   const [pin, setPin] = useState(null);
@@ -191,14 +191,15 @@ export function ReportForm({ onReport, districts, canSimulate }) {
                   setGpsStatus('GPS is optional. A district and landmark are enough to report.');
                 }} required />
             </label>
-            {!pin && <PlaceSearch district={district} query={location} onSelect={selectLocation} />}
+            {!offline && !pin && <PlaceSearch district={district} query={location} onSelect={selectLocation} />}
             {pin && <button type="button" className="secondary" onClick={() => {
               gpsRequest.current++; setPin(null); if (coordinates(location)) setLocation('');
               setGpsStatus('Pin cleared. Enter a landmark or select another point.');
             }}>Clear pin</button>}
             <button type="button" className="secondary" onClick={locate}>Use current location</button>
             <p className="muted" role="status">{gpsStatus}</p>
-            <PinPicker value={pin} onChange={selectLocation} />
+            {offline ? <p>Map and place search need a connection. Enter a landmark or use device GPS.</p> :
+              <PinPicker value={pin} onChange={selectLocation} />}
           </section>
           <section className="panel">
             <h2>3. Photos or videos</h2>
@@ -213,7 +214,12 @@ export function ReportForm({ onReport, districts, canSimulate }) {
             </button>}
           </section>
         </div>
-        <div className="form-footer"><button disabled={pending || reading || !!photoError}>Submit report</button></div>
+        <p className="muted">{offline ? 'Offline. Authorities will not receive this report until it syncs.' :
+          'If delivery fails, DMEAS will try to save this report on this device.'}
+          {' '}Saved details, GPS and attachments stay in this browser until sent or discarded. Use a trusted device.</p>
+        <div className="form-footer"><button disabled={pending || reading || !!photoError}>
+          {pending ? 'Processing…' : offline ? 'Save offline' : 'Submit report'}
+        </button></div>
       </form>
     </div>
   );

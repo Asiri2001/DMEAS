@@ -13,8 +13,13 @@ window.addEventListener('beforeinstallprompt', event => {
   window.dispatchEvent(new Event('dmeas-install-ready'));
 });
 
+export function registerWorker() {
+  const version = encodeURIComponent(new URL(import.meta.url).pathname);
+  return navigator.serviceWorker.register('/push.js?v=' + version);
+}
+
 if (import.meta.env.PROD && 'serviceWorker' in navigator) {
-  navigator.serviceWorker.register('/push.js').catch(() => {
+  registerWorker().catch(() => {
     console.warn('DMEAS offline fallback unavailable.');
   });
 }
@@ -67,7 +72,7 @@ export function InstallApp() {
     } catch { dialog.current?.showModal(); }
   }
 
-  if (offline) return <div className="offline-warning" role="alert">Offline · Information may be out of date. Reconnect before submitting a report.</div>;
+  if (offline) return <div className="offline-warning" role="alert">Offline · Live information may be outdated. Saved reports have no delivery confirmation.</div>;
   if (installed || !(ios || android || available) || !window.isSecureContext) return null;
   return <section className={'install-app' + (later ? ' compact' : '')} aria-label="Install DMEAS">
     {!later && <>

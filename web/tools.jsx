@@ -1,3 +1,4 @@
+import { registerWorker } from './install.jsx';
 import { PasswordField } from './password.jsx';
 import { BrowserNotices } from './browser-notices.jsx';
 import { useState } from 'react';
@@ -77,7 +78,7 @@ function PushSettings({me, refresh}) {
       if (!disable) {
         if (await Notification.requestPermission() !== 'granted')
           throw new Error('Allow notifications in your device or site settings and try again.');
-        await navigator.serviceWorker.register('/push.js');
+        await registerWorker();
         const registration = await navigator.serviceWorker.ready;
         const key = Uint8Array.from(atob(me.pushKey.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
         subscription = await registration.pushManager.getSubscription();

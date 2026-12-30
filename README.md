@@ -134,3 +134,11 @@ For any role, sign in with a real account email, open My profile, confirm name a
 ### Recovery
 
 Use python3 backup.py DB KEY.fernet SNAPSHOT.encrypted with absolute paths outside the repository. Protect the generated owner-only key separately. Restore with python3 backup.py --restore SNAPSHOT.encrypted KEY.fernet NEW.sqlite3 to a fresh file. Check the restored data before switching databases. Snapshots omit sessions, resets and live fixes. The tool holds the snapshot in memory. Protect the active SQLite volume separately. Retain only authorised snapshots and rotate them according to the operator's retention policy.
+
+### Offline incident reporting
+
+Open DMEAS online and sign in as a civilian or officer before losing connectivity. Use HTTPS or localhost and allow browser storage. After the district list and service worker have loaded, the report form can also reopen offline on a reload of that tab. A new offline session cannot authenticate. Use manual locations or available device GPS when maps and place search are unavailable.
+
+Select **Save offline** to queue a completed report. A failed connection during online submission also triggers a local save. Wait for confirmation of local storage before leaving. A pending report has no confirmed server receipt. If storage fails, keep the form open. Unsubmitted drafts are not saved. Use a trusted device because browser IndexedDB holds report text, coordinates and attachments locally without additional application encryption. Signing out retains pending records for the original account. Clearing site data or browser eviction can remove them.
+
+Reconnect with the same account in the same browser and site. DMEAS retries on reconnect, app open, focus and every 30 seconds while running. No delivery is guaranteed while the app is closed or suspended. You can also retry manually or discard a saved copy. Discard cannot recall a submission. A server reference confirms receipt, not verification or dispatch. Correct validation failures before filing a replacement. Each submission has its own request ID. The server records the receipt in the incident transaction so replay after a lost response cannot create a second incident. Status history distinguishes the device save time from server receipt time.

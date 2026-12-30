@@ -1,10 +1,11 @@
 import { PasswordField } from './password.jsx';
+import { ReportQueue, submitOrSave, useOnline } from './offline.jsx';
 import { Nearby, inside } from './nearby.jsx';
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
   applyIncidentAction, fetchAdministration, fetchAlerts, fetchIncidents, fetchOptions, fetchSession,
-  fetchTeams, register, signIn, signOut, submitIncident,
+  fetchTeams, register, signIn, signOut,
 } from './incident.js';
 import { AlertDetail, Alerts, Assignments, Dashboard, Heading, IncidentDetail, IncidentQueue, LiveMap, ReportForm, Reports } from './incident-views.jsx';
 import { Administration, roleLabels } from './admin.jsx';
@@ -85,6 +86,13 @@ function App() {
   const route = useSyncExternalStore(watchRoute, getRoute);
   const [account, setAccount] = useState(undefined);
   const [feedback, setFeedback] = useState('');
+  const online = useOnline();
+  const [formKey, setFormKey] = useState(0);
+  const [receipts, setReceipts] = useState([]);
+  const received = useCallback(result => {
+    setReceipts(previous => [...previous, result.reference]);
+    setLoadError('');
+  }, []);
   const [sessionError, setSessionError] = useState('');
   const [loadError, setLoadError] = useState('');
   const [incidents, setIncidents] = useState(null);
@@ -93,7 +101,7 @@ function App() {
   const [catalog, setCatalog] = useState(null);
   const [administration, setAdministration] = useState(null);
   const [me, setMe] = useState(null);
-  useBrowserNotices(account?.id, me);
+  useBrowserNotices(account?.offline ? undefined : account?.id, me);
   const [community, setCommunity] = useState({announcements:[],facilities:[]});
   const [signingOut, setSigningOut] = useState(false);
   const activeRequest = useRef(null);
@@ -134,6 +142,10 @@ function App() {
   const changeAccount = useCallback(next => {
     activeRequest.current?.abort();
     currentAccount.current = next;
+    setReceipts([]);
+    if (!next) {
+      try { sessionStorage.removeItem('dmeas-report'); } catch {}
+    }
     setMe(null);
     setGeo(null);
     setIncidents(null);
@@ -144,12 +156,27 @@ function App() {
   }, []);
 
   const loadSession = useCallback(async signal => {
-    setSessionError('');
     try {
       const result = await fetchSession(signal);
-      if (!signal?.aborted) changeAccount(result.account);
+      if (!signal?.aborted) {
+        setSessionError('');
+        changeAccount(result.account);
+      }
     } catch (error) {
-      if (!signal?.aborted) setSessionError(error.message);
+      if (signal?.aborted) return;
+      // This hint only opens an empty report form. It never grants access to server data.
+      if (!error.status && !currentAccount.current) {
+        try {
+          const hint = JSON.parse(sessionStorage.getItem('dmeas-report'));
+          if (hint?.id && hint.districts?.length) {
+            setDistricts(hint.districts);
+            changeAccount({id:hint.id, role:hint.role, email:'', offline:true, training:hint.training});
+            window.location.hash = 'report';
+            return;
+          }
+        } catch {}
+      }
+      if (!currentAccount.current) setSessionError(error.message);
     }
   }, [changeAccount]);
 
@@ -159,7 +186,28 @@ function App() {
     return () => request.abort();
   }, [loadSession]);
 
+  useEffect(() => {
+    if (!account?.offline && !sessionError) return;
+    const controller = new AbortController();
+    const retry = () => loadSession(controller.signal);
+    if (online) retry();
+    const timer = setInterval(() => { if (navigator.onLine) retry(); }, 30000);
+    return () => { clearInterval(timer); controller.abort(); };
+  }, [account?.offline, sessionError, online, loadSession]);
+
+  useEffect(() => {
+    if (!account || account.offline) return;
+    try {
+      if (['civilian','officer'].includes(role) && districts) {
+        sessionStorage.setItem('dmeas-report', JSON.stringify({
+          id:account.id, role, districts, training:account.email === 'civilian@example.test' && role === 'civilian'
+        }));
+      } else sessionStorage.removeItem('dmeas-report');
+    } catch {}
+  }, [account, role, districts]);
+
   const refresh = useCallback(async () => {
+    if (account?.offline || !online) return;
     activeRequest.current?.abort();
     const request = new AbortController();
     activeRequest.current = request;
@@ -193,7 +241,7 @@ function App() {
     } finally {
       if (activeRequest.current === request) activeRequest.current=null;
     }
-  }, [account, adminPage, canReadIncidents, changeAccount, officer, publicPage, reporting, role, route, viewingIncident]);
+  }, [account, online, adminPage, canReadIncidents, changeAccount, officer, publicPage, reporting, role, route, viewingIncident]);
 
   useEffect(() => {
     if (account !== undefined && !accountPage) refresh();
@@ -238,7 +286,14 @@ function App() {
     setFeedback('');
     const stillReporting = () => getRoute() === 'report' && currentAccount.current === account;
     try {
-      const result = await submitIncident(data);
+      const result = await submitOrSave(account.id, data, !account.offline);
+      if (!result) {
+        if (stillReporting()) {
+          setFormKey(n => n+1);
+          window.scrollTo(0, 0);
+        }
+        return;
+      }
       if (stillReporting()) {
         setIncidents(null);
         setFeedback(`Report ${result.reference} received. Awaiting verification.`);
@@ -246,8 +301,8 @@ function App() {
       }
     } catch (error) {
       if (stillReporting()) {
-        if (error.status === 401) changeAccount(null);
         setFeedback(error.message);
+        window.scrollTo(0, 0);
       }
     }
   }
@@ -280,6 +335,10 @@ function App() {
       </div>
     );
     if (account === undefined) return <p role="status">Loading DMEAS…</p>;
+    if (reporting || account?.offline) return districts ?
+      <ReportForm key={account.id + '-' + formKey} offline={!online || account.offline}
+        canSimulate={account.training || (account.email === 'civilian@example.test' && role === 'civilian')}
+        onReport={report} districts={districts} /> : loading('report options');
     if (route === 'forgot' || route.startsWith('reset/')) return <Recovery key={route} token={route.split('/')[1]} />;
     if (accountPage) {
       if (account) return <p>You’re signed in. <a href="#home">Go to your dashboard</a></p>;
@@ -288,7 +347,7 @@ function App() {
     if (route === 'profile') return me && districts ? <Profile account={account} me={me} districts={districts} refresh={refresh} /> : loading('profile');
     if (route === 'inbox') return me ? <Inbox me={me} refresh={refresh} /> : loading('inbox');
     if (route === 'facilities' && role === 'admin' && districts) return <Community facilities data={community} districts={districts} refresh={refresh} />;
-    if (reporting) return districts ? <ReportForm canSimulate={account.email === 'civilian@example.test' && role === 'civilian'} onReport={report} districts={districts} /> : loading('report options');
+
     if (publicPage) {
       if (!alerts) return loading('alerts');
       if (viewingAlert) return <AlertDetail alert={alerts.find(item => String(item.id) === route.split('/')[1])} />;
@@ -337,7 +396,7 @@ function App() {
           <span aria-hidden="true"><NavIcon name="signal" /></span><strong>DMEAS<small>Sri Lanka Emergency Alerts</small></strong>
         </a>
         <nav aria-label="Main navigation">
-          {navigation.map(([key, label]) => (
+          {(account?.offline ? [['report', 'Report a disaster']] : navigation).map(([key, label]) => (
             <a key={key} href={`#${key}`} aria-current={key === currentPage ? 'page' : undefined}><NavIcon name={key} />{label}</a>
           ))}
         </nav>
@@ -345,17 +404,24 @@ function App() {
       <div className="workspace">
         <header className="topbar">
           <span className="workspace-title">Disaster Management &amp; Emergency Alerts</span>
-          {account && <div className="account-controls">
+          {account && !account.offline && <div className="account-controls">
             <span className="account-avatar" aria-hidden="true">{account.email.slice(0, 2).toUpperCase()}</span>
             <span title={account.email}>{roleLabels[role]}</span>
             <button className="secondary" onClick={leaveAccount} disabled={signingOut}>Sign out</button>
           </div>}
         </header>
         <InstallApp />
-        {role === "civilian" && <Nearby key={account.id} accountId={account.id} onLocation={setGeo} />}
+        {role === "civilian" && !account.offline && <Nearby key={account.id} accountId={account.id} onLocation={setGeo} />}
         <div id="feedback" role="status" aria-live="polite">{feedback}</div>
         <main id="view" onClick={clearLinkFeedback}>
-          {!accountPage && loadError && (
+          {account?.offline && <p role="status">Offline form only. Reconnect to verify your session.</p>}
+          {(officer || role === 'civilian') && <ReportQueue key={account.id} owner={account.id}
+            verified={!account.offline} onReceipt={received} />}
+          {receipts.length > 0 && <div className="panel" role="status">
+            Reports received: {receipts.join(', ')}. Awaiting verification. <a href="#reports">Track reports</a>
+            <button className="secondary" onClick={() => setReceipts([])}>Dismiss</button>
+          </div>}
+          {online && !reporting && !accountPage && loadError && (
             <div className="panel load-error">
               <p role="alert">Could not load this workspace. {loadError}</p>
               <button className="secondary" onClick={refresh}>Try again</button>

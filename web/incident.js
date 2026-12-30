@@ -29,9 +29,9 @@ async function request(path, options) {
   return payload;
 }
 
-function post(path, data) {
+function post(path, data, signal) {
   return request(path, {
-    method: 'POST',
+    method: 'POST', signal,
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(data),
   });
@@ -46,7 +46,7 @@ export const fetchAdministration = signal => request('/api/admin', { signal });
 export const signIn = data => post('/api/login', data);
 export const register = data => post('/api/register', data);
 export const signOut = () => post('/api/logout', {});
-export const submitIncident = report => post(endpoint, report);
+export const submitIncident = (report, signal) => post(endpoint, report, signal);
 export const applyIncidentAction = (id, action, data) => post(`${endpoint}/${id}/${action}`, data);
 export const saveAdministration = (action, data) => post(`/api/admin/${action}`, data);
 export { post, request };

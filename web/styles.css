@@ -473,3 +473,7 @@ form .password-field .password-box button {
   border: none; background: transparent; color: var(--blue);
 }
 form .password-field .password-box button:hover { background: #eaf3fa; }
+
+.report-queue { border-left: 4px solid #bd7300; margin: 16px 0; background: #fff9eb; color: #523400; }
+.report-queue p { margin: 6px 0; }
+.report-queue > div { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; justify-content: space-between; border-top: 1px solid #ead7b4; padding: 10px 0; }
