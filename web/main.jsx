@@ -67,6 +67,8 @@ function AccountForm({ registering, onSubmit }) {
   return (
     <section className="panel account-panel">
       <h1>{heading}</h1>
+      {!registering && location.search === '?reset' &&
+        <p role="status">Password updated. Sign in with your new password.</p>}
       <p className="sub">{registering ? 'Create an account to submit and track disaster reports.' : 'Open your DMEAS workspace.'}</p>
       <form onSubmit={submit}>
         <label>Email<input name="email" type="email" autoComplete="username" maxLength={254} required /></label>
@@ -211,6 +213,7 @@ function App() {
     try {
       const result = await (registering ? register(data) : signIn(data));
       changeAccount(result.account);
+      if (location.search === '?reset') history.replaceState(null, '', location.pathname + location.hash);
       window.location.hash = 'home';
     } catch (error) {
       setFeedback(error.message);

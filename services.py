@@ -244,7 +244,9 @@ def recovery(db, path, data, origin):
                 try:
                     send_mail(
                         email,
-                        f"Use this link within 20 minutes to reset your password: {origin}/#reset/{token}",
+                        "Open this single-use link within 20 minutes to reset your DMEAS password:\n\n"
+                        f"{origin}/#reset/{token}\n\n"
+                        "If you did not request this, ignore this email. Do not share the link.",
                         subject="Reset your DMEAS password",
                     )
                 except (OSError, ValueError, KeyError):

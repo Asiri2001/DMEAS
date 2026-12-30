@@ -16,6 +16,13 @@ export function Submit({ path, children, label, after, extra = {}, clear = false
     setResult('');
     try {
       const fields = Object.fromEntries(new FormData(form));
+      if (path === 'reset') {
+        if (fields.password !== fields.confirmation) {
+          setResult('Passwords do not match. Enter the same password twice.');
+          return;
+        }
+        delete fields.confirmation;
+      }
       const response = await post('/api/' + path, {...fields, ...extra});
       if (clear) form.reset();
       setResult(response.message);
@@ -37,10 +44,24 @@ export function District({ districts, value }) {
 }
 
 export function Recovery({ token }) {
-  return <section className="panel account-panel"><h1>Reset password</h1>
-    {token ? <Submit path="reset" label="Reset password" extra={{token}} after={() => location.replace('/?reset#sign-in')}><PasswordField label="New password" creating /></Submit> :
-      <Submit path="forgot" label="Send reset link"><label>Email<input name="email" type="email" required /></label></Submit>}
-    <a href="#sign-in">Back to sign in</a></section>;
+  return <section className="panel account-panel">
+    <h1>{token ? 'Reset password' : 'Forgot password?'}</h1>
+    {token ? <>
+      <p>Choose a new password with at least 6 characters.</p>
+      <Submit path="reset" label="Reset password" extra={{token}} after={() => location.replace('/?reset#sign-in')}>
+        <PasswordField label="New password" creating />
+        <PasswordField name="confirmation" label="Confirm password" creating />
+      </Submit>
+      <a href="#forgot">Request a new link</a>
+    </> : <>
+      <p>Enter your account email. The link works once and expires in 20 minutes.</p>
+      <Submit path="forgot" label="Send reset link">
+        <label>Email<input name="email" type="email" autoComplete="email" required /></label>
+      </Submit>
+      <p className="muted">Check your spam folder. Wait two minutes before requesting another link.</p>
+    </>}
+    <p><a href="#sign-in">Back to sign in</a></p>
+  </section>;
 }
 
 function PushSettings({me, refresh}) {
