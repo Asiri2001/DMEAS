@@ -1,3 +1,4 @@
+import { PasswordField } from './password.jsx';
 import { BrowserNotices } from './browser-notices.jsx';
 import { useState } from 'react';
 import { post, categories, severities } from './incident.js';
@@ -35,13 +36,9 @@ export function District({ districts, value }) {
   </select></label>;
 }
 
-function NewPassword() {
-  return <label>New password<input type="password" name="password" minLength={12} maxLength={128} autoComplete="new-password" required /></label>;
-}
-
 export function Recovery({ token }) {
   return <section className="panel account-panel"><h1>Reset password</h1>
-    {token ? <Submit path="reset" label="Reset password" extra={{token}} after={() => location.replace('/?reset#sign-in')}><NewPassword /></Submit> :
+    {token ? <Submit path="reset" label="Reset password" extra={{token}} after={() => location.replace('/?reset#sign-in')}><PasswordField label="New password" creating /></Submit> :
       <Submit path="forgot" label="Send reset link"><label>Email<input name="email" type="email" required /></label></Submit>}
     <a href="#sign-in">Back to sign in</a></section>;
 }
@@ -123,7 +120,8 @@ export function Profile({ me, districts, refresh, account }) {
       <BrowserNotices accountId={account.id} /></section>
       <section className="panel"><h2>Change password</h2>
         <Submit path="password" label="Change password and sign out" after={() => location.replace('/?updated#sign-in')}>
-          <label>Current password<input name="current" type="password" autoComplete="current-password" required /></label><NewPassword />
+          <PasswordField label="Current password" name="current" />
+          <PasswordField label="New password" creating />
         </Submit></section></div></>;
 }
 

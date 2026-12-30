@@ -1,3 +1,4 @@
+import { PasswordField } from './password.jsx';
 import { Nearby, inside } from './nearby.jsx';
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -69,12 +70,7 @@ function AccountForm({ registering, onSubmit }) {
       <p className="sub">{registering ? 'Create an account to submit and track disaster reports.' : 'Open your DMEAS workspace.'}</p>
       <form onSubmit={submit}>
         <label>Email<input name="email" type="email" autoComplete="username" maxLength={254} required /></label>
-        <label>
-          Password
-          <input name="password" type="password" autoComplete={registering ? 'new-password' : 'current-password'}
-            minLength={registering ? 12 : undefined} maxLength={128} required />
-        </label>
-        {registering && <p className="muted">Use at least 12 characters.</p>}
+        <PasswordField creating={registering} />
         <button disabled={pending}>{action}</button>
       </form>
       {!registering && <a href="#forgot">Forgot password?</a>}

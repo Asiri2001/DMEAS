@@ -461,3 +461,15 @@ form .check-row { display: flex; align-items: center; gap: 9px; }
   .topbar:has(.account-controls) .workspace-title { display: none; }
   .account-controls { width: 100%; justify-content: flex-end; }
 }
+
+.password-field { min-width: 0; margin-bottom: 14px; }
+.password-field label { margin: 0 0 6px; }
+.password-box { position: relative; }
+.password-box input { padding-right: 48px; }
+.password-box input::-ms-reveal { display: none; }
+form .password-field .password-box button {
+  position: absolute; inset: 1px 1px 1px auto; width: 42px;
+  display: grid; place-items: center; padding: 0; margin: 0;
+  border: none; background: transparent; color: var(--blue);
+}
+form .password-field .password-box button:hover { background: #eaf3fa; }

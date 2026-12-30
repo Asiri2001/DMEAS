@@ -63,8 +63,8 @@ def account_credentials(data):
 
 
 def validate_password(password):
-    if not isinstance(password, str) or not 12 <= len(password) <= 128 or password.isspace():
-        raise ValueError("Use a password with 12 to 128 characters.")
+    if not isinstance(password, str) or not 6 <= len(password) <= 128 or password.isspace():
+        raise ValueError("Use a password with 6 to 128 characters.")
 
 
 def create_account(db, email, password, role, incident_access=False):

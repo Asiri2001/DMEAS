@@ -43,7 +43,7 @@ Reload the web app. The database is created outside the Git checkout. To provisi
 
 ## Demonstration
 
-Create an officer and an administrator from the project directory. Choose separate emails and passwords of 12 to 128 characters. The commands prompt for the passwords without displaying them.
+Create an officer and an administrator from the project directory. Choose separate emails and passwords of 6 to 128 characters. The commands prompt for the passwords without displaying them.
 
 ```sh
 python3 app.py --create-officer officer@example.com

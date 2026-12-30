@@ -1,3 +1,4 @@
+import { PasswordField } from './password.jsx';
 import { useRef, useState } from 'react';
 import { Heading, IncidentTime } from './incident-views.jsx';
 import { categories, saveAdministration } from './incident.js';
@@ -61,7 +62,7 @@ function StaffForm({ data, onSave }) {
         <label>Staff role<select name="role" required>
           <option value="officer">Authority officer</option><option value="responder">Emergency responder</option>
         </select></label>
-        <label>Initial password<input name="password" type="password" autoComplete="new-password" required minLength={12} maxLength={128} placeholder="At least 12 characters" /></label>
+        <PasswordField label="Initial password" creating />
         <label>Agency<select name="agency_id" required value={agency} onChange={e => setAgency(e.target.value)}>
           <option value="">Select an agency</option>
           {data.agencies.map(a => <option key={a.id} value={a.id}>{a.name}</option>)}
