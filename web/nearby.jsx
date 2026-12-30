@@ -1,3 +1,4 @@
+import { Sharing } from "./field.jsx";
 import { useEffect, useState } from 'react';
 import { fetchAlerts, severities } from './incident.js';
 import './nearby.css';
@@ -120,12 +121,13 @@ export function Nearby({ accountId, onLocation }) {
   const status = alerts === false ? 'Unable to check alerts. Retrying…' :
     problem || (!point ? 'Finding your location…' : !alerts ? 'Checking alerts…' : 'Location checks on · While DMEAS is visible');
   return <section className="nearby" aria-label="Nearby alerts">
+    {enabled && point && <Sharing />}
     <div className="nearby-controls">
       <div><strong>Nearby alerts</strong>
         {!navigator.geolocation ? <p>Location is unavailable in this browser.</p> :
           enabled ? <p role="status">{status}</p> :
           mode === 'denied' ? <p>Location access blocked. Allow location in site settings, then try again.</p> :
-          mode === 'ask' ? <p>Use your location to see warnings inside published alert areas while DMEAS is visible. This browser remembers your choice across tabs. GPS stays on this device.</p> :
+          mode === 'ask' ? <p>Use your location to see warnings inside published alert areas while DMEAS is visible. This browser remembers your choice across tabs. GPS stays on this device unless you separately enable sharing.</p> :
           <span> · Off</span>}
       </div>
       {navigator.geolocation && <div className="nearby-actions">

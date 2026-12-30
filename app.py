@@ -1,5 +1,6 @@
 """DMEAS incident and alert service."""
 import argparse
+import field as tracking
 import math
 from datetime import datetime
 from collections import deque
@@ -30,13 +31,16 @@ from operations import (ADMIN_ACTIONS, CATEGORIES, DISTRICTS, MAX_REPORT_BODY, O
 ROOT = Path(__file__).resolve().parent
 SEVERITIES = ("Critical", "High", "Medium", "Low")
 NEXT = {
+    ("Pending verification","investigate"): "Under investigation",
+    ("Under investigation","verify"): "Verified",
+    ("Under investigation","reject"): "Rejected",
     ("Pending verification", "verify"): "Verified",
     ("Pending verification", "reject"): "Rejected",
     ("Verified", "dispatch"): "Response dispatched",
     ("Response dispatched", "control"): "Under control",
     ("Under control", "close"): "Closed",
 }
-ACTIONS = {"verify": "safety", "reject": "reason", "dispatch": "team",
+ACTIONS = {"investigate":"note","verify": "safety", "reject": "reason", "dispatch": "team",
            "control": "note", "close": "note"}
 FRONTEND = ROOT / "web" / "dist"
 ASSET = re.compile(r"/assets/[A-Za-z0-9_-]+\.(js|css|png)")
@@ -88,6 +92,7 @@ def initialize(db):
         db.execute("""INSERT OR IGNORE INTO assignments(incident_id,team_id,name,instructions,acknowledged_at)
             SELECT id,assigned_team_id,coalesce(team,'Response team'),dispatch_instructions,acknowledged_at
             FROM incidents WHERE assigned_team_id IS NOT NULL""")
+        db.executescript(tracking.SCHEMA)
         # Keep inactive rows as tombstones when administrators remove a listing.
         for kind, filename in (("Hospital", "hospitals.csv"), ("Shelter", "shelters.csv")):
             with (ROOT / filename).open(encoding="utf-8") as source:
@@ -112,6 +117,7 @@ def public_alerts(db):
                                           "public_lat", "public_lng", "district", "radius", "published")}
         item["reference"] = reference(row)
         item["published"] = item["published"] or row["created"]
+        item["route"] = tracking.route(db,row["id"])
         alerts.append(item)
     return alerts
 
@@ -122,7 +128,7 @@ def duplicate_candidates(db, account):
         return {}
     scope, args = services.scope(account)
     rows = db.execute(f"""SELECT * FROM incidents WHERE {scope} AND merged_into IS NULL
-        AND status IN ('Pending verification','Verified','Response dispatched','Under control')
+        AND status IN ('Pending verification','Under investigation','Verified','Response dispatched','Under control')
         ORDER BY created,id""", args)
     separate = {tuple(sorted(r)) for r in db.execute("""
         SELECT coalesce(a.merged_into,a.id),coalesce(b.merged_into,b.id)
@@ -142,8 +148,8 @@ def duplicate_candidates(db, account):
             pair = tuple(sorted((row["id"], other["id"])))
             if pair in separate:
                 continue
-            source, target = (row, other) if row["status"] == "Pending verification" else (other, row)
-            if source["status"] != "Pending verification":
+            source, target = (row, other) if row["status"] in ("Pending verification","Under investigation") else (other, row)
+            if source["status"] not in ("Pending verification","Under investigation"):
                 continue
             distance = match_distance(source, target)
             if distance is False:
@@ -215,6 +221,9 @@ def incident_list(db, account):
     for row in db.execute(f"SELECT * FROM incidents WHERE {scope} ORDER BY id DESC", params):
         item = dict(row)
         del item["owner_id"]
+        item["route"] = tracking.route(db,row["id"])
+        if account["role"] in ("admin","officer"):
+            item["deployments"] = services.rows(db,"SELECT * FROM deployments WHERE incident=?", (row["id"],))
         if account["role"] == "officer":
             item["duplicates"] = matches.get(row["id"], [])
             item["review_ids"] = incoming.get(row["id"], [])
@@ -229,6 +238,7 @@ def incident_list(db, account):
                     FROM incidents WHERE id=? OR merged_into=?""", (row["id"],row["id"])).fetchone()[0]
         if row["merged_into"]:
             parent = db.execute("SELECT * FROM incidents WHERE id=?", (row["merged_into"],)).fetchone()
+            item["route"] = tracking.route(db,parent["id"])
             item["tracking_reference"] = reference(parent)
             for field in ("status","safety","affected_area","public_lat","public_lng","radius","team"):
                 item[field] = parent[field]
@@ -403,6 +413,9 @@ class Request:
             return
         with closing(sqlite3.connect(self.database)) as db:
             db.row_factory = sqlite3.Row
+            if path == "/api/me" and db.execute("SELECT 1 FROM fixes WHERE seen<=strftime('%s','now')-90").fetchone():
+                with db:
+                    db.execute("DELETE FROM fixes WHERE seen<=strftime('%s','now')-90")
             if path == "/api/community":
                 self.send_data(200, services.community(db))
                 return
@@ -417,8 +430,12 @@ class Request:
                 self.send_data(200, {"account": account})
             elif account is None:
                 self.send_data(401, {"error": "Sign in to view reports."})
+            elif path == "/api/field":
+                self.send_data(*tracking.layers(db,account))
             elif path == "/api/me":
-                if db.execute("SELECT 1 FROM deliveries WHERE status='Queued' AND ((channel='push' AND ?) OR (channel='mail' AND ?))", (services.configured("push"), services.brevo_ready())).fetchone():
+                if db.execute("""SELECT 1 FROM deliveries WHERE (status='Queued' OR due<=strftime('%s','now')+0)
+                        AND ((channel='push' AND ?) OR (channel='mail' AND ?) OR (channel='sms' AND ?))""",
+                        tuple(services.configured(c) for c in ('push','mail','sms'))).fetchone():
                     delivery.drain(self.database)
                 self.send_data(200, services.personal(db,account))
             elif path == "/api/admin":
@@ -450,7 +467,7 @@ class Request:
 
     def do_POST(self):
         path = self.path
-        match = re.fullmatch(r"/api/incidents/([0-9]{1,18})/(merge|separate|pin|verify|reject|dispatch|add-team|remove-team|reassign|control|close|acknowledge|progress)", path)
+        match = re.fullmatch(r"/api/incidents/([0-9]{1,18})/(investigate|arrive|merge|separate|pin|verify|reject|dispatch|add-team|remove-team|reassign|control|close|acknowledge|progress)", path)
         admin = path.removeprefix("/api/admin/") if path.startswith("/api/admin/") else None
         if path != "/api/incidents" and path not in AUTH_ROUTES and not match and admin not in ADMIN_ACTIONS and path not in services.POST:
             self.send_data(404, {"error": "Action not found."})
@@ -480,7 +497,9 @@ class Request:
                 else:
                     db.execute("BEGIN IMMEDIATE")
                     account = session_account(db, token)
-                    if path in services.POST:
+                    if path == "/api/field":
+                        status,result = tracking.save(db,account,data,position)
+                    elif path in services.POST:
                         status, result = services.action(db, path, data, account, expected_origin, position)
                     elif admin is not None:
                         if account and account["role"] == "admin":
@@ -493,7 +512,7 @@ class Request:
         except (ValueError, UnicodeError) as error:
             self.send_data(400, {"error": str(error)})
             return
-        if status < 300 and (services.configured("push") or services.brevo_ready()) and (path not in AUTH_ROUTES or path == "/api/register"):
+        if status < 300 and path != "/api/field" and any(services.configured(c) for c in ("push","mail","sms")) and (path not in AUTH_ROUTES or path == "/api/register"):
             delivery.drain(self.database)
         self.send_data(status, result, cookie=cookie)
 
@@ -501,6 +520,7 @@ class Request:
         if path == "/api/logout":
             user = session_account(db, token)
             if user:
+                db.execute("DELETE FROM fixes WHERE user=?",(user["id"],))
                 record_audit(db, user, "Signed out", user["role"])
             end_session(db, token)
             return 200, {"account": None}, session_cookie(secure=bool(self.public_origin))
@@ -525,7 +545,7 @@ class Request:
             return 401, {"error": "Sign in to update reports."}
         if match is not None:
             action = match[2]
-            if action in {"acknowledge", "progress"}:
+            if action in {"acknowledge", "progress","arrive"}:
                 return self.responder_action(db, int(match[1]), action, data, account)
             if account["role"] != "officer":
                 return 403, {"error": "Only authority officers can take this action."}
@@ -641,7 +661,7 @@ class Request:
                 db.execute("""UPDATE incidents SET safety=?, affected_area=?, public_lat=?, public_lng=?,
                             published=?, radius=?, district=? WHERE id=?""",
                            (note, area, latitude, longitude, now(), radius, district, incident))
-                services.broadcast(db,district,f"{row['severity']} {row['category']} · {area} · {note}",owners, latitude, longitude, radius)
+                services.broadcast(db,district,f"{row['severity']} {row['category']} · {area} · {now()} · {note}",owners, latitude, longitude, radius, warning=incident)
                 db.execute("INSERT INTO notification_events (incident_id,event,created) VALUES (?,?,?)",
                        (incident, "Published in-app alert", now()))
         elif action in {"dispatch", "reassign", "add-team"}:
@@ -681,11 +701,12 @@ class Request:
         body = f"{reference(row)} · {history_status}"
         if action == 'verify':
             body += f" · {area} · {note}"
-        services.notify(db,row['owner_id'],body,incident)
+        warning = incident if action=='verify' and not row['simulation'] else None
+        services.notify(db,row['owner_id'],body,incident,warning)
         seen = {row["owner_id"]}
         for child in reporters:
             if child["owner_id"] not in seen:
-                services.notify(db,child["owner_id"],body,child["id"])
+                services.notify(db,child["owner_id"],body,child["id"],warning)
                 seen.add(child["owner_id"])
         if action in {"remove-team", "reassign"}:
             for member in db.execute("SELECT id FROM accounts WHERE team_id=? AND role IN ('officer','responder') AND id<>?", (previous,account["id"])):
@@ -722,6 +743,14 @@ class Request:
             return 200, {"message": "Assignment acknowledged."}
         if row["acknowledged_at"] is None:
             return 409, {"error": "Acknowledge the assignment before logging progress."}
+        if action == "arrive":
+            changed = db.execute("UPDATE deployments SET arrived=? WHERE incident=? AND team=? AND ended IS NULL AND arrived IS NULL",
+                                 (now(),incident,account["team_id"])).rowcount
+            if changed:
+                record_history(db,incident,"On scene",f"{actor_role} · {row['name']}",actor=account["id"])
+                record_audit(db,account,"On scene",str(incident))
+                services.staff(db,incident,account["id"],f"{row['name']} arrived on scene.")
+            return 200, {"message":"Arrival recorded."}
         note = required(data, "note", 1000)
         db.execute("UPDATE assignments SET progress=? WHERE incident_id=? AND team_id=?",
                    (note, incident, account["team_id"]))
@@ -738,6 +767,8 @@ def create_application(database, public_origin=None):
     if public_origin and not re.fullmatch(r"https://[a-z0-9][a-z0-9.-]+", public_origin):
         raise ValueError("Use a public HTTPS origin without a path or trailing slash.")
     with closing(sqlite3.connect(database)) as db:
+        if str(database) != ":memory:":
+            Path(database).chmod(0o600)
         initialize(db)
 
     def application(environ, start_response):

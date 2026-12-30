@@ -162,8 +162,9 @@ def admin_overview(db):
         "SELECT audit_events.id, accounts.email, action, target, created FROM audit_events "
         "JOIN accounts ON accounts.id=audit_events.actor_id ORDER BY audit_events.id DESC LIMIT 100"
     )]
+    data["attempts"] = [dict(row) for row in db.execute("SELECT * FROM attempts ORDER BY id DESC LIMIT 100")]
     data["channels"] = [dict(row) for row in db.execute(
-        "SELECT id,channel,status,updated FROM deliveries ORDER BY id DESC LIMIT 100")]
+        "SELECT id,channel,status,updated,due FROM deliveries ORDER BY id DESC LIMIT 100")]
     data["delivery"] = [dict(row) for row in db.execute(
         "SELECT notification_events.id, incident_id, incidents.created AS incident_created, "
         "event, notification_events.created FROM notification_events "

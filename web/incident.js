@@ -12,7 +12,8 @@ export const actions = {
   'Under control': [{ name: 'close', field: 'note', label: 'Closure summary', button: 'Close incident' }],
 };
 
-export const verificationPending = incident => incident.status === 'Pending verification';
+actions['Under investigation'] = actions['Pending verification'];
+export const verificationPending = incident => ['Pending verification','Under investigation'].includes(incident.status);
 export const activeAlerts = incidents => incidents.filter(incident => incident.safety && incident.status !== 'Closed');
 
 const endpoint = '/api/incidents';

@@ -218,6 +218,34 @@ function exportRecords(rows) {
   setTimeout(() => URL.revokeObjectURL(link.href),1000);
 }
 
+function ResponseMetrics({rows}) {
+  const teams=new Map(), districts=new Map();
+  for (const row of rows) {
+    for(const unit of row.deployments || []) {
+      if(!teams.has(unit.name)) teams.set(unit.name,[]);
+      teams.get(unit.name).push(unit);
+    }
+    if(!row.district || ['Rejected','Merged','Under investigation','Pending verification'].includes(row.status)) continue;
+    const area=districts.get(row.district) || {count:0,critical:0,score:0};
+    area.count++;
+    if(row.severity==='Critical') area.critical++;
+    area.score+=({Critical:4,High:3,Medium:2,Low:1})[row.severity] || 0;
+    districts.set(row.district,area);
+  }
+  function duration(units,key) {
+    const times=units.filter(u=>u.started && u[key]).map(u=>Date.parse(u[key])-Date.parse(u.started)).filter(t=>t>=0);
+    return times.length ? (times.reduce((a,b)=>a+b,0)/60000/times.length).toFixed(1)+' min ('+times.length+')' : '—';
+  }
+  return <div className="columns"><section className="panel"><h2>Team response times</h2>
+    <p>Mean from dispatch, with measured counts. Older assignments without timestamps are excluded from averages.</p>
+    {[...teams].map(([name,list])=><p key={name}><strong>{name}</strong> · {list.length} deployments · {list.filter(u=>!u.ended).length} active<br/>
+      Acknowledgement {duration(list,'ack')} · Arrival {duration(list,'arrived')} · Completed duration {duration(list,'ended')}</p>)}
+  </section><section className="panel"><h2>District risk indicators</h2>
+    <p>Verified incidents in the selected period. Critical counts 4, high 3, medium 2 and low 1. Historical comparison only.</p>
+    {[...districts].sort((a,b)=>b[1].score-a[1].score).map(([name,d])=><p key={name}><strong>{name}</strong> · {d.score} points · {d.count} incidents · {d.critical} critical · {d.count-1} repeats</p>)}
+  </section></div>;
+}
+
 export function Analytics({ incidents, districts }) {
   const [filters,setFilters] = useState({});
   const rows = incidents.filter(row => {
@@ -244,13 +272,14 @@ export function Analytics({ incidents, districts }) {
     </form>
     <div className="metrics">{[['Reports',rows.length],['Average verification',average('Verified')],['Average dispatch',average('Response dispatched')]].map(([title,value]) =>
       <div key={title} className="metric">{title}<strong>{value}</strong></div>)}</div>
+    <ResponseMetrics rows={rows}/>
     {!!rows.length && <div className="columns">
       <Chart title="Disaster categories" rows={rows} group={r => r.category} />
       <Chart title="Districts" rows={rows} group={r => r.district} />
       <Chart title="Monthly trend" rows={rows} group={r => localDate(r.created).slice(0,7)} />
       <Chart title="Current status" rows={rows} group={r => r.status} />
-      <Chart title="Latest assignments by team" rows={rows} group={r => r.team || 'Unassigned'} />
-      <Chart title="Closed cases by team" rows={rows.filter(r => r.status === 'Closed')} group={r => r.team} />
+      <Chart title="Latest assignments by team" rows={rows.flatMap(r=>r.assignments?.length?r.assignments:[{}])} group={r => r.name || 'Unassigned'} />
+      <Chart title="Closed cases by team" rows={rows.filter(r => r.status === 'Closed').flatMap(r=>r.assignments||[])} group={r => r.name} />
     </div>}
     <section className="panel"><h2>Incident records</h2>
       {!rows.length && <p>No matching reports.</p>}

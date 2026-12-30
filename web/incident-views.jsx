@@ -1,5 +1,6 @@
+import { Sharing, RouteEditor, useLayers } from './field.jsx';
 import { PlaceSearch, coordinates } from './location-search.jsx';
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { actions, activeAlerts, categories, severities, verificationPending } from './incident.js';
 import { Coordination } from './tools.jsx';
 import { hasPublicPin, IncidentMap, PinPicker } from './incident-map.jsx';
@@ -434,6 +435,8 @@ function DecisionForms({ incident, catalog, onAction }) {
 
   return (
     <section className="panel">
+      {incident.status==='Pending verification' && <button className="secondary" disabled={pending} onClick={()=>submit('investigate',{note:'Officer started reviewing this report.'})}>Start investigation</button>}
+      {incident.safety && hasPublicPin(incident) && <RouteEditor incident={incident} />}
       <h2>{verificationPending(incident) ? 'Verification decision' : 'Response update'}</h2>
       {incident.assigned_team_id && catalog.teams.some(t => t.id === incident.assigned_team_id && !t.responders && !t.officers) &&
         <p role="alert">No responder or officer account is assigned to this team. Reassign the incident to a staffed team.</p>}
@@ -489,8 +492,9 @@ const stages = [
 
 function ProgressSteps({ incident }) {
   if (incident.status === 'Rejected') return <p className="panel rejected-status"><Badge kind="critical">Rejected</Badge> The report was rejected during verification.</p>;
-  return <ol className="panel progress-steps" aria-label="Report progress">{stages.map(([status, label], index) => {
-    const entry = index <= stages.findIndex(([value]) => value === incident.status) &&
+  const sequence = incident.history.some(e=>e.status==='Under investigation') ? [stages[0],['Under investigation','Investigating'],...stages.slice(1)] : stages;
+  return <ol style={{"--steps":sequence.length}} className="panel progress-steps" aria-label="Report progress">{sequence.map(([status, label], index) => {
+    const entry = index <= sequence.findIndex(([value]) => value === incident.status) &&
       incident.history.slice().reverse().find(event => event.status === status);
     const current = incident.status === status;
     return <li key={status} className={entry ? 'reached' : undefined} aria-current={current ? 'step' : undefined}>
@@ -525,6 +529,9 @@ function AssignmentActions({ incident, onAction }) {
   return (
     <section className="panel">
       <h2>Assignment actions</h2>
+      {!incident.simulation && <Sharing id={incident.id} />}
+      {incident.acknowledged_at && !incident.history.some(e=>e.status==='On scene' && e.note.endsWith(' · '+(incident.my_assignment?.name || incident.team)) && e.created>=incident.acknowledged_at) &&
+        <button disabled={pending} onClick={()=>submit('arrive',{})}>Confirm arrival on scene</button>}
       {incident.my_assignment && <><strong>{incident.my_assignment.name}</strong><p>{incident.my_assignment.instructions}</p></>}
       {incident.acknowledged_at ? <>
         <p className="muted">Acknowledged · <IncidentTime value={incident.acknowledged_at} /></p>
@@ -763,7 +770,15 @@ const provinces = {
   Western: ['Colombo', 'Gampaha', 'Kalutara'],
 };
 
-export function LiveMap({ alerts, facilities, districts }) {
+export function LiveMap({ officer, alerts, facilities, districts }) {
+  const layers = useLayers(officer);
+  const [clock,tick] = useState(Date.now);
+  useEffect(()=>{
+    const timer=setInterval(()=>tick(Date.now()),5000);
+    return ()=>clearInterval(timer);
+  },[]);
+  const expired=alerts.filter(a=>a.route && a.route.expires*1000<=clock).map(a=>a.id).join(',');
+  alerts=useMemo(()=>expired ? alerts.map(a=>a.route && a.route.expires*1000<=Date.now()?{...a,route:null}:a) : alerts,[alerts,expired]);
   const [province, setProvince] = useState('');
   const region = provinces[province];
   const [district,setDistrict] = useState('');
@@ -779,7 +794,15 @@ export function LiveMap({ alerts, facilities, districts }) {
     <>
       <Heading title="Live map" subtitle="Active alerts with locations approved by an authority officer." />
       <div className="map-layout">
-        <div className="map-sidebar"><section className="panel"><h2>Map filters</h2>
+        <div className="map-sidebar">
+        {officer && <section className="panel"><h2>Operations · private</h2>
+          {!layers ? 'Awaiting location updates…' : <>
+          <strong>{layers.units.length} unit locations · {layers.pending.length} unverified pins</strong>
+          {[...layers.units,...layers.pending].map((p,i)=><p key={i}><button className="secondary" onClick={()=>setSelectedId({point:p})}>{p.name} · {p.seen ? '±'+Math.round(p.accuracy)+' m · '+new Date(p.seen*1000).toLocaleTimeString() : 'Unverified'}</button> <a href={'#incident/'+p.incident}>#{p.incident}</a></p>)}
+          </>}
+        </section>}
+        {matching.filter(a=>a.route).map(a=><section className="panel" key={a.id}><h2>Evacuation route</h2><button onClick={()=>setSelectedId({path:a.route.points})}>{a.route.title}</button><p>Approved until {new Date(a.route.expires*1000).toLocaleString()} · <a href={'#alert/'+a.id}>Alert details</a></p></section>)}
+        <section className="panel"><h2>Map filters</h2>
           <label className="map-filter">Severity<select value={filter} onChange={event => { setFilter(event.target.value); setSelectedId(null); }}>
             <option value="">All severities</option>{severities.map(value => <option key={value}>{value}</option>)}
           </select></label>
@@ -818,7 +841,7 @@ export function LiveMap({ alerts, facilities, districts }) {
             </li>
           ))}</ul> : <p className="muted">{alerts.length ? "No active alerts match these filters." : "There are no active public alerts."}</p>}
         </section></div>
-        <IncidentMap facilities={visible} alerts={matching} selectedId={selectedId} />
+        <IncidentMap layers={layers} facilities={visible} alerts={matching} selectedId={selectedId} />
       </div>
     </>
   );

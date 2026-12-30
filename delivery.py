@@ -50,9 +50,12 @@ def send_mail(address, body, subject="DMEAS notification"):
 
 
 def deliver(row):
+    warning = row["warning"]
     body = row["body"]
+    if warning:
+        body = f"{row['severity']} {row['category']} · {row['affected_area']} · {row['published']} · {row['safety']}"
     if row["channel"] == "mail":
-        if os.getenv("DMEAS_BREVO_API_KEY"):
+        if not warning and os.getenv("DMEAS_BREVO_API_KEY"):
             body = "You have a new DMEAS update. Sign in to read it: https://asiiidhana.pythonanywhere.com/#inbox"
         subjects = {
             "officer": "DMEAS | Incident review update",
@@ -78,7 +81,7 @@ def deliver(row):
 
         webpush(
             subscription_info=json.loads(row["subscription"]),
-            data="Private notification check." if body == "Private push notification check." else "You have a new update. Open your DMEAS inbox.",
+            data=body if warning else "Private notification check." if body == "Private push notification check." else "You have a new update. Open your DMEAS inbox.",
             ttl=300,
             timeout=4,
             vapid_private_key=setting("VAPID_PRIVATE"),
@@ -87,22 +90,27 @@ def deliver(row):
 
 
 def process(db, push_only=False, automatic=False):
-    from services import brevo_ready, configured
+    from services import configured
     db.row_factory = sqlite3.Row
     with db:
         db.execute("BEGIN IMMEDIATE")
-        row = db.execute("""SELECT d.id,d.channel,n.body,a.email,a.role,p.mobile,p.subscription,p.push,p.mail,p.sms
+        row = db.execute("""SELECT d.id,d.channel,d.attempts,n.body,n.warning,i.category,i.severity,i.published,
+            i.affected_area,i.safety,i.status AS stage,a.email,a.role,p.mobile,p.subscription,p.push,p.mail,p.sms
             FROM deliveries d JOIN notices n ON n.id=d.notice_id JOIN accounts a ON a.id=n.recipient
-            JOIN profiles p ON p.account_id=a.id WHERE d.status='Queued'
+            JOIN profiles p ON p.account_id=a.id LEFT JOIN incidents i ON i.id=n.warning
+            WHERE (d.status='Queued' OR d.due<=strftime('%s','now')+0)
             AND (?=0 OR d.channel='push')
-            AND (?=0 OR (d.channel='push' AND ?=1) OR (d.channel='mail' AND ?=1))
+            AND (?=0 OR (d.channel='push' AND ?=1) OR (d.channel='mail' AND ?=1) OR (d.channel='sms' AND ?=1))
             ORDER BY d.id LIMIT 1""",
-            (push_only, automatic, configured("push"), brevo_ready())).fetchone()
+            (push_only, automatic, configured("push"), configured("mail"), configured("sms"))).fetchone()
         if not row:
             return False
-        db.execute("UPDATE deliveries SET status='Sending',updated=? WHERE id=?", (now(), row["id"]))
+        db.execute("UPDATE deliveries SET status='Sending',due=NULL,updated=? WHERE id=?", (now(), row["id"]))
     state = "Cancelled"
-    if row[row["channel"]]:
+    due = None
+    if row["warning"] and (row["stage"] not in ("Verified","Response dispatched","Under control") or not row["safety"]):
+        state = "Skipped · inactive warning"
+    elif row[row["channel"]]:
         try:
             deliver(row)
             state = "Provider accepted"
@@ -111,11 +119,17 @@ def process(db, push_only=False, automatic=False):
             code = getattr(error, "code", None) or getattr(getattr(error, "response", None), "status_code", None)
             if code:
                 state = f"Failed · HTTP {code}"
+            if row["attempts"] < 2 and (code in (408,429) or (isinstance(code,int) and 500<=code<600)
+                    or (not code and isinstance(error,(TimeoutError,ConnectionError,OSError)))):
+                due = int(time.time()) + (60,300)[row["attempts"]]
             if row["channel"] == "push" and code in (404, 410):
                 with db:
                     db.execute("UPDATE profiles SET push=0,subscription=NULL WHERE subscription=?", (row["subscription"],))
     with db:
-        db.execute("UPDATE deliveries SET status=?,updated=? WHERE id=?", (state, now(), row["id"]))
+        db.execute("INSERT INTO attempts(delivery,channel,status,updated) VALUES(?,?,?,?)",
+                   (row["id"],row["channel"],state,now()))
+        db.execute("UPDATE deliveries SET status=?,updated=?,due=?,attempts=attempts+1 WHERE id=?",
+                   (state, now(), due, row["id"]))
     return True
 
 

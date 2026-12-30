@@ -192,6 +192,8 @@ function App() {
       } else {
         setLoadError(error.message);
       }
+    } finally {
+      if (activeRequest.current === request) activeRequest.current=null;
     }
   }, [account, adminPage, canReadIncidents, changeAccount, officer, publicPage, reporting, role, route, viewingIncident]);
 
@@ -203,8 +205,8 @@ function App() {
   useEffect(() => {
     if (account === undefined || accountPage || reporting) return undefined;
     const timer = window.setInterval(() => {
-      if (!document.hidden) refresh();
-    }, 15000);
+      if (!document.hidden && !activeRequest.current) refresh();
+    }, 5000);
     return () => window.clearInterval(timer);
   }, [account, accountPage, reporting, refresh]);
 
@@ -291,7 +293,7 @@ function App() {
     if (publicPage) {
       if (!alerts) return loading('alerts');
       if (viewingAlert) return <AlertDetail alert={alerts.find(item => String(item.id) === route.split('/')[1])} />;
-      if (route === 'map') return <LiveMap alerts={alerts} facilities={community.facilities} districts={districts || []} />;
+      if (route === 'map') return <LiveMap officer={officer} alerts={alerts} facilities={community.facilities} districts={districts || []} />;
       if (role === 'civilian') return <Alerts key={account.id} alerts={alerts} local={localAlerts} area={area}>
         <Community data={community} districts={districts || []} />
       </Alerts>;

@@ -232,7 +232,9 @@ export function Administration({ section, data, account, onRefresh, onFeedback }
       {section === 'delivery' && <EventList events={data.delivery} delivery />}
       {section === 'delivery' && <section className="panel"><h2>External delivery</h2>
         {!data.channels.length && <p>No external deliveries requested.</p>}
-        {data.channels.map(row => <p key={row.id}>#{row.id} · {row.channel} · {row.status} · <IncidentTime value={row.updated} /></p>)}
+        {data.channels.map(row => <p key={row.id}>#{row.id} · {row.channel} · {row.status} · <IncidentTime value={row.updated} />{row.due && ' · Retry after '+new Date(row.due*1000).toLocaleString()}</p>)}
+        <h2>Recent attempts and skips</h2>
+        {data.attempts.map(a=><p key={a.id}>{a.delivery && '#'+a.delivery+' · '}{a.channel} · {a.status} · <IncidentTime value={a.updated}/></p>)}
       </section>}
       {section === 'audit' && <EventList events={data.audit} />}
     </>

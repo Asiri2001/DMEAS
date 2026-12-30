@@ -38,11 +38,13 @@ CREATE INDEX IF NOT EXISTS inbox ON notices(recipient,id);
 CREATE TABLE IF NOT EXISTS deliveries(
  id INTEGER PRIMARY KEY, notice_id INTEGER REFERENCES notices(id), channel TEXT, status TEXT, updated TEXT,
  UNIQUE(notice_id,channel));
+CREATE TABLE IF NOT EXISTS attempts(id INTEGER PRIMARY KEY, delivery INTEGER, channel TEXT, status TEXT, updated TEXT);
 CREATE INDEX IF NOT EXISTS delivery_queue ON deliveries(status,id);
 """
 POST = {
     "/api/" + name
     for name in (
+        "field",
         "profile",
         "push",
         "password",
@@ -58,11 +60,13 @@ POST = {
         "share",
     )
 }
-GET = {"/api/community", "/api/me"}
+GET = {"/api/field","/api/community", "/api/me"}
 
 
 def migrate(db):
     for table, fields in {
+        "deliveries": {"attempts":"INTEGER DEFAULT 0","due":"INTEGER"},
+        "notices": {"warning":"INTEGER"},
         "profiles": {"watch_lat":"REAL", "watch_lng":"REAL"},
         "facilities": {"coordinates_source":"TEXT", "source":"TEXT", "availability":"TEXT", "checked":"TEXT", "expires":"TEXT"},
         "history": {"actor_id": "INTEGER REFERENCES accounts(id)"},
@@ -153,18 +157,21 @@ def configured(channel):
     return all(os.getenv("DMEAS_" + key) for key in keys[channel])
 
 
-def notify(db, uid, body, incident=None):
+def notify(db, uid, body, incident=None, warning=None):
     if incident and db.execute("SELECT 1 FROM incidents WHERE id=? AND simulation=1", (incident,)).fetchone():
         return
     if not uid:
         return
     key = db.execute(
-        "INSERT INTO notices(recipient,body,incident_id,created) VALUES(?,?,?,?)",
-        (uid, body, incident, now()),
+        "INSERT INTO notices(recipient,body,incident_id,created,warning) VALUES(?,?,?,?,?)",
+        (uid, body, incident, now(), warning),
     ).lastrowid
     profile = db.execute("SELECT * FROM profiles WHERE account_id=?", (uid,)).fetchone()
     if profile:
         for channel in ("mail", "sms", "push"):
+            if not profile[channel]:
+                db.execute("INSERT INTO attempts(channel,status,updated) VALUES(?,?,?)",
+                           (channel,f"Skipped · preference · notice {key}",now()))
             if profile[channel]:
                 state = "Queued" if configured(channel) else "Unconfigured"
                 db.execute(
@@ -173,11 +180,13 @@ def notify(db, uid, body, incident=None):
                 )
 
 
-def broadcast(db, district, body, exclude=None, lat=None, lng=None, radius=None):
+def broadcast(db, district, body, exclude=None, lat=None, lng=None, radius=None, warning=None):
     excluded = exclude if isinstance(exclude, set) else {exclude}
     for uid, home, x, y in db.execute(
-        """SELECT account_id,district,watch_lat,watch_lng FROM profiles JOIN accounts ON accounts.id=account_id
-        WHERE role='civilian' AND (district=? OR watch_lat IS NOT NULL)""", (district,)
+        """SELECT account_id,district,coalesce(f.lat,watch_lat),coalesce(f.lng,watch_lng)
+        FROM profiles JOIN accounts ON accounts.id=account_id LEFT JOIN fixes f ON f.user=account_id
+        AND f.incident IS NULL AND f.seen>strftime('%s','now')-90
+        WHERE role='civilian' AND (district=? OR watch_lat IS NOT NULL OR f.user IS NOT NULL)""", (district,)
     ):
         if uid in excluded:
             continue
@@ -188,7 +197,7 @@ def broadcast(db, district, body, exclude=None, lat=None, lng=None, radius=None)
                 continue
         elif home != district:
             continue
-        notify(db, uid, body)
+        notify(db, uid, body, warning=warning)
 
 
 def staff(db, incident, sender, body):

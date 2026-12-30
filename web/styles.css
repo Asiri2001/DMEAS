@@ -335,7 +335,7 @@ tbody tr:nth-child(even) { background: #f7fafc; }
 
 .progress-steps {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(var(--steps,5), minmax(0, 1fr));
   list-style: none;
   text-align: center;
   margin: 0 0 18px;

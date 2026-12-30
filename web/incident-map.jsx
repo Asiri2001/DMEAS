@@ -53,7 +53,7 @@ function facilityIcon(facility, iconAnchor = L.point(12, 12)) {
 }
 
 const noFacilities = [];
-export function IncidentMap({ alerts, selectedId, facilities = noFacilities }) {
+export function IncidentMap({ layers, alerts, selectedId, facilities = noFacilities }) {
   const container = useRef(null);
   const mapRef = useRef(null);
   const layerRef = useRef(null);
@@ -90,6 +90,13 @@ export function IncidentMap({ alerts, selectedId, facilities = noFacilities }) {
     const points = alerts.filter(hasPublicPin);
     points.forEach(alert => {
       const element = document.createElement('div');
+      if (alert.route) {
+        const label = document.createElement('strong');
+        label.textContent = alert.route.title;
+        L.polyline(alert.route.points,{weight:5,color:'#087656'}).bindPopup(label).addTo(layer);
+        for (const [point,text] of [[alert.route.points[0],'Route start'],[alert.route.points.at(-1),'Destination']])
+          L.circleMarker(point,{radius:6,color:'#075b42',fillOpacity:1}).bindTooltip(text).addTo(layer);
+      }
       const link = document.createElement('a');
       link.href = `#alert/${alert.id}`;
       link.textContent = `${alert.severity} · ${alert.category} alert`;
@@ -124,7 +131,14 @@ export function IncidentMap({ alerts, selectedId, facilities = noFacilities }) {
         [facility.coordinates_source, 'School coordinates']
       ]) {
         if (!url) continue;
-        const link = document.createElement('a');
+        if (alert.route) {
+        const label = document.createElement('strong');
+        label.textContent = alert.route.title;
+        L.polyline(alert.route.points,{weight:5,color:'#087656'}).bindPopup(label).addTo(layer);
+        for (const [point,text] of [[alert.route.points[0],'Route start'],[alert.route.points.at(-1),'Destination']])
+          L.circleMarker(point,{radius:6,color:'#075b42',fillOpacity:1}).bindTooltip(text).addTo(layer);
+      }
+      const link = document.createElement('a');
         link.href = url;
         link.target = '_blank';
         link.rel = 'noopener noreferrer';
@@ -145,6 +159,19 @@ export function IncidentMap({ alerts, selectedId, facilities = noFacilities }) {
   }, [alerts, facilities]);
 
   useEffect(() => {
+    if (!layers) return;
+    const group=L.layerGroup().addTo(mapRef.current);
+    for (const p of [...layers.pending,...layers.units]) {
+      const label=document.createElement('span');
+      label.textContent=(p.seen?'Unit · ':'Unverified · ')+p.name+' #'+p.incident;
+      L.marker([p.lat,p.lng],{icon:L.divIcon({className:'field-dot',iconSize:[28,28],html:p.seen?'U':'?'})}).bindTooltip(label).addTo(group);
+    }
+    return ()=>group.remove();
+  },[layers]);
+
+  useEffect(() => {
+    if(selectedId?.path){mapRef.current.fitBounds(selectedId.path,{padding:[25,25],maxZoom:16});return}
+    if(selectedId?.point){mapRef.current.setView([selectedId.point.lat,selectedId.point.lng],15);return}
     const marker = markers.current.get(selectedId?.id);
     if (!marker) return;
     mapRef.current.setView(marker.getLatLng(), Math.max(mapRef.current.getZoom(), 10), { animate: false });
