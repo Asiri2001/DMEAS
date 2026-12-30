@@ -87,6 +87,6 @@ class FieldTests(unittest.TestCase):
             backup.snapshot(out,key,restored,True)
             self.assertFalse(restored.stat().st_mode & 0o077)
             result=sqlite3.connect(restored)
-            self.addCleanup(result.close)
             self.assertFalse(result.execute('SELECT * FROM fixes').fetchone())
             self.assertTrue(result.execute('SELECT * FROM incidents').fetchone())
+            result.close()
