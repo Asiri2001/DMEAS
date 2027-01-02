@@ -99,7 +99,7 @@ function Editor({incident}) {
     <form onSubmit={e=>{e.preventDefault();save('publish',e.currentTarget)}}>
       <label>Public route name<input name="title" required maxLength="160" /></label>
       <label>Approval source or reference<input name="source" required maxLength="160" /></label>
-      <label><input key={JSON.stringify(points)} type="checkbox" required /> I verified this path and approve its publication for six hours.</label>
+      <label className="check-row"><input key={JSON.stringify(points)} type="checkbox" required /> I verified this path and approve its publication for six hours.</label>
       <button disabled={busy || points.length<2}>{route?'Replace route':'Publish route'}</button>
     </form>
     <p role="status">{message}</p>
@@ -108,6 +108,6 @@ function Editor({incident}) {
 
 export function RouteEditor({incident}){
   const [open,set]=useState(false);
-  return <><button className="secondary" onClick={()=>set(!open)}>Manage evacuation route</button>
+  return <><button className="secondary" aria-expanded={open} onClick={()=>set(!open)}>Manage evacuation route</button>
     {open && <Editor key={[incident.public_lat,incident.public_lng,incident.radius].join()} incident={incident}/>}</>;
 }

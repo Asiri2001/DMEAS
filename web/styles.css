@@ -94,7 +94,10 @@ a { color: var(--blue); }
   padding: 18px;
 }
 
-.panel h2 { margin: -18px -18px 16px; padding: 13px 18px; border-bottom: 1px solid var(--line); }
+.panel > h2 { margin: -18px -18px 16px; padding: 13px 18px; border-bottom: 1px solid var(--line); }
+.panel > h2:not(:first-child) { margin-top: 20px; border-top: 1px solid var(--line); }
+main > .panel + :is(.panel, h2, .columns),
+.panel > article.panel + article.panel { margin-top: 18px; }
 .record + .record { margin-top: 10px; }
 .metrics, .columns, .decision-forms { display: grid; gap: 16px; }
 .metrics, .columns { margin-bottom: 18px; }
@@ -170,13 +173,24 @@ input, select, textarea {
   background: white;
 }
 
-form label { display: grid; gap: 6px; font-weight: 650; margin: 0 0 14px; }
+form label { min-width: 0; display: grid; gap: 6px; font-weight: 650; margin: 0 0 14px; }
 textarea { display: block; resize: vertical; min-height: 108px; }
 .severity-options { border: 0; padding: 0; margin: 0 0 14px; min-width: 0; }
 .severity-options legend { padding: 0; font-weight: 650; margin-bottom: 6px; }
 .severity-options div { display: flex; flex-wrap: wrap; gap: 8px; }
 .severity-options label { display: flex; align-items: center; gap: 5px; margin: 0; cursor: pointer; }
 .severity-options input { width: auto; margin: 0; accent-color: var(--blue); }
+.action-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.decision-panel > button { margin-bottom: 14px; }
+.decision-panel > details { border-bottom: 1px solid var(--line); padding-bottom: 14px; margin-bottom: 16px; }
+.decision-panel > details > summary { color: var(--blue); font-weight: 650; }
+summary { cursor: pointer; }
+details[open] > summary { margin-bottom: 12px; }
+details + form, .team-actions > details, .team-actions > .panel + .panel,
+.clean-list:not(:empty) + form, .admin-form > .admin-grid + button { margin-top: 14px; }
+.team-actions > h3 { margin: 18px 0 10px; }
+.decision-forms > *, .section-stack > * { min-width: 0; }
+select { text-overflow: ellipsis; }
 .form-footer { display: flex; justify-content: flex-end; }
 
 .filters {
@@ -360,12 +374,13 @@ tbody tr:nth-child(even) { background: #f7fafc; }
 .settings-link { display: grid; gap: 5px; text-decoration: none; }
 .settings-link:hover { border-color: var(--blue); background: #f6faff; }
 .settings-link span { color: var(--muted); }
+.clean-list:empty { display: none; }
 .clean-list { list-style: none; padding: 0; }
 .clean-list li { padding: 8px 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
 .clean-list p { margin: 4px 0; }
 .account-row { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between; overflow-wrap: anywhere; }
 .account-row .admin-form { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; }
-.account-row .admin-form label { margin: 0; }
+.account-row .admin-form label, .admin-grid > label, .admin-grid > .password-field { margin: 0; }
 
 @media (max-width: 1000px) {
   .home-columns { grid-template-columns: 1fr; }
@@ -400,12 +415,12 @@ tbody tr:nth-child(even) { background: #f7fafc; }
 .brand span svg { width: 24px; height: 24px; }
 
 form .check-row { display: flex; align-items: center; gap: 9px; }
-.check-row input { width: 17px; height: 17px; accent-color: var(--blue); }
+.check-row input { flex: 0 0 17px; margin: 0; width: 17px; height: 17px; accent-color: var(--blue); }
 .chart-bar { display: grid; grid-template-columns: 40% 1fr 40px; gap: 10px; align-items: center; margin: 12px 0; overflow-wrap: anywhere; }
 .chart-bar meter { width: 100%; height: 18px; }
 .chart-bar meter::-webkit-meter-optimum-value { background: var(--blue); }
 .analytics .columns { margin-bottom: 18px; }
-.analytics .filters { grid-template-columns: repeat(auto-fit,minmax(min(100%,145px),1fr)); }
+.analytics .filters { align-items: end; grid-template-columns: repeat(auto-fit,minmax(min(100%,145px),1fr)); }
 .panel form + form { margin-top: 12px; }
 .panel, .record, .map-sidebar { min-width: 0; overflow-wrap: anywhere; }
 .evidence-grid video { width: 100%; max-height: 320px; }
@@ -422,7 +437,7 @@ form .check-row { display: flex; align-items: center; gap: 9px; }
 
 .unit-label { color: #20517b; border-left: 3px solid #1265ad; padding-left: 12px; font-weight: 600; overflow-wrap: anywhere; }
 .admin-form label, .account-row .admin-form { min-width: 0; max-width: 100%; }
-.admin-form select { max-width: 100%; text-overflow: ellipsis; }
+.admin-form select { max-width: 100%; }
 .account-row .admin-form select[name=team_id] { width: min(100%, 320px); }
 
 .route-list { max-height: 70vh; overflow-y: auto; }
@@ -447,6 +462,7 @@ form .check-row { display: flex; align-items: center; gap: 9px; }
 .install-app dialog button { width: 100%; margin-top: 12px; }
 .offline-warning { background: #fff1cc; color: #704508; }
 @media (max-width: 680px) {
+  .action-row > button { flex: 1 1 auto; min-height: 44px; }
   .install-actions { width: 100%; }
   .install-actions button { flex: 1; min-height: 44px; }
   nav a { min-height: 44px; }

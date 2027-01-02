@@ -100,11 +100,13 @@ function PushSettings({me, refresh}) {
   return <section>
     <h3>Push notifications</h3>
     <p>Receive inbox reminders even when DMEAS is closed. Enabling replaces the previous device for this account and links this browser to this account only.</p>
-    {!me.channels.push ? <p>Push is unavailable on this server.</p> : !supported ?
-      <p>On iPhone, add DMEAS to your Home Screen in Safari and open it from there.</p> :
-      <button type="button" disabled={busy} onClick={() => change(false)}>
-        {busy ? 'Please wait…' : active ? 'Enable here and send a test' : 'Enable push notifications'}</button>}
-    {active && <button type="button" className="secondary" disabled={busy} onClick={() => change(true)}>Disable push</button>}
+    <div className="action-row">
+      {!me.channels.push ? <p>Push is unavailable on this server.</p> : !supported ?
+        <p>On iPhone, add DMEAS to your Home Screen in Safari and open it from there.</p> :
+        <button type="button" disabled={busy} onClick={() => change(false)}>
+          {busy ? 'Please wait…' : active ? 'Enable here and send a test' : 'Enable push notifications'}</button>}
+      {active && <button type="button" className="secondary" disabled={busy} onClick={() => change(true)}>Disable push</button>}
+    </div>
     <p role="status">{message}</p>
     {me.pushStatus && <p>Last push attempt · {me.pushStatus}</p>}
     {me.pushStatus?.startsWith('Failed') && <p>Delivery failed. Use your inbox or enable browser alerts while DMEAS is open.</p>}

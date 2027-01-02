@@ -153,7 +153,7 @@ export function ReportForm({ onReport, districts, canSimulate, offline }) {
         <div className="section-stack">
           <section className="panel">
             <h2>1. What is happening?</h2>
-            {canSimulate && <label><input type="checkbox" name="simulation" /> Internal simulation · No public warning or notifications</label>}
+            {canSimulate && <label className="check-row"><input type="checkbox" name="simulation" /> Internal simulation · No public warning or notifications</label>}
             <label>
               Disaster category
               <select name="category" defaultValue="" required>
@@ -192,11 +192,13 @@ export function ReportForm({ onReport, districts, canSimulate, offline }) {
                 }} required />
             </label>
             {!offline && !pin && <PlaceSearch district={district} query={location} onSelect={selectLocation} />}
-            {pin && <button type="button" className="secondary" onClick={() => {
-              gpsRequest.current++; setPin(null); if (coordinates(location)) setLocation('');
-              setGpsStatus('Pin cleared. Enter a landmark or select another point.');
-            }}>Clear pin</button>}
-            <button type="button" className="secondary" onClick={locate}>Use current location</button>
+            <div className="action-row">
+              {pin && <button type="button" className="secondary" onClick={() => {
+                gpsRequest.current++; setPin(null); if (coordinates(location)) setLocation('');
+                setGpsStatus('Pin cleared. Enter a landmark or select another point.');
+              }}>Clear pin</button>}
+              <button type="button" className="secondary" onClick={locate}>Use current location</button>
+            </div>
             <p className="muted" role="status">{gpsStatus}</p>
             {offline ? <p>Map and place search need a connection. Enter a landmark or use device GPS.</p> :
               <PinPicker value={pin} onChange={selectLocation} />}
@@ -397,8 +399,10 @@ function DispatchForm({ incident, catalog, pending, reassign, additional, submit
           </select></label>
           {suggested && !reassign && <p className="muted">The routing rule suggests {teams.find(team => team.id === suggested.team_id)?.agency}.</p>}
           <label>Dispatch instructions<textarea name="instructions" maxLength={1000} required /></label>
-      <button type="reset" className="secondary" disabled={pending}>Reset selection</button>
-      <button disabled={pending}>{reassign ? 'Reassign team' : additional ? 'Add response team' : 'Dispatch team'}</button>
+      <div className="action-row">
+        <button type="reset" className="secondary" disabled={pending}>Reset selection</button>
+        <button disabled={pending}>{reassign ? 'Reassign team' : additional ? 'Add response team' : 'Dispatch team'}</button>
+      </div>
     </form>
   );
 }
@@ -417,8 +421,10 @@ function RemoveTeam({ incident, team, pending, submit }) {
     {incident.assignments.length === 1 && incident.status === 'Response dispatched' &&
       <p>This is the last team. The incident will return to Verified and await dispatch.</p>}
     <label>Reason for removal (admin audit log)<input name="reason" required maxLength={300} /></label>
-    <button type="button" className="secondary" disabled={pending} onClick={() => setConfirming(false)}>Cancel</button>
-    <button disabled={pending}>Confirm removal</button>
+    <div className="action-row">
+      <button type="button" className="secondary" disabled={pending} onClick={() => setConfirming(false)}>Cancel</button>
+      <button disabled={pending}>Confirm removal</button>
+    </div>
   </form>;
 }
 
@@ -441,10 +447,10 @@ function DecisionForms({ incident, catalog, onAction }) {
   }
 
   return (
-    <section className="panel">
+    <section className="panel decision-panel">
+      <h2>{verificationPending(incident) ? 'Verification decision' : 'Response update'}</h2>
       {incident.status==='Pending verification' && <button className="secondary" disabled={pending} onClick={()=>submit('investigate',{note:'Officer started reviewing this report.'})}>Start investigation</button>}
       {incident.safety && hasPublicPin(incident) && <RouteEditor incident={incident} />}
-      <h2>{verificationPending(incident) ? 'Verification decision' : 'Response update'}</h2>
       {incident.assigned_team_id && catalog.teams.some(t => t.id === incident.assigned_team_id && !t.responders && !t.officers) &&
         <p role="alert">No responder or officer account is assigned to this team. Reassign the incident to a staffed team.</p>}
       {!incident.simulation && !verificationPending(incident) && !hasPublicPin(incident) && <p>Public location pending. Publish only confirmed coordinates.</p>}
@@ -474,7 +480,7 @@ function DecisionForms({ incident, catalog, onAction }) {
         );
       })}
       {['Response dispatched', 'Under control'].includes(incident.status) &&
-        <div key={incident.assignments?.map(a => a.team_id).join(',')}>
+        <div className="team-actions" key={incident.assignments?.map(a => a.team_id).join(',')}>
           {incident.assignments?.filter(a => catalog.teams.some(t => t.id === a.team_id)).map(a =>
             <section key={a.team_id} className="panel">
               <h3>{a.name}</h3>
