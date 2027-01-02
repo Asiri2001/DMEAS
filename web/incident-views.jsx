@@ -170,7 +170,7 @@ export function ReportForm({ onReport, districts, canSimulate, offline }) {
                 </label>
               ))}</div>
             </fieldset>
-            <label>Headline<input name="title" maxLength={100} required /></label>
+            <label>Headline<input name="title" placeholder="e.g. Flooding on Main Street" maxLength={100} required /></label>
             <label>Description<textarea name="description" maxLength={1000} onChange={event => setDescriptionLength(event.target.value.length)} required /></label>
             <p className="muted">{descriptionLength}/1000 · Include any immediate risks or blocked access.</p>
           </section>
